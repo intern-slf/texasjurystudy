@@ -10,6 +10,10 @@ import AddParticipantRequestee from "@/components/AddParticipantRequestee";
 import ReceiptPricingPreview from "@/components/ReceiptPricingPreview";
 import CaseDiscountControl from "@/components/CaseDiscountControl";
 import { getCaseDiscountState } from "@/lib/caseDiscountData";
+import { syncInvoice } from "@/lib/invoiceData";
+import { getInvoicePayments } from "@/lib/invoicePaymentData";
+import { onlinePaymentBlock, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import type { PaymentKind } from "@/lib/paymentSchedule";
 import { onlinePaymentEnabled } from "@/lib/stripe";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -109,8 +113,36 @@ export default async function RequesteeCaseDetailPage({
   const filters = c.filters as CaseFilters | null;
   // The invoice is linked once the case is approved.
   const hasInvoice = admin_status === "approved" || admin_status === "submitted";
-  // Paying happens on the invoice page, so the firm sees what it's paying for first.
-  const canPayOnline = hasInvoice && onlinePaymentEnabled() && discountState?.paid === false;
+  // Paying happens on the invoice page, so the firm sees what it's paying for
+  // first. The button is offered on exactly the terms that page would take
+  // payment: the same invoice view and payments, and the same
+  // onlinePaymentBlock for the installment that's next. Any read failing only
+  // hides the button; the case page itself still renders.
+  let canPayOnline = false;
+  if (hasInvoice && onlinePaymentEnabled()) {
+    const [invoiceData, payments] = await Promise.all([
+      syncInvoice(c.id, Date.now()).catch((err) => {
+        console.error("[requestee case page] couldn't read the invoice:", err);
+        return null;
+      }),
+      getInvoicePayments(c.id).catch((err): InvoicePaymentRow[] | null => {
+        console.error("[requestee case page] couldn't read online payments:", err);
+        return null;
+      }),
+    ]);
+    const invoice = invoiceData?.invoice ?? null;
+    if (invoice && payments) {
+      // The 30/70 plan asks for the deposit until it's in, then the balance;
+      // the pay-in-full plan and legacy one-payment invoices ask for it all.
+      const nextKind: PaymentKind =
+        invoice.paymentPlan === "deposit"
+          ? invoice.depositPaid
+            ? "balance"
+            : "deposit"
+          : "full";
+      canPayOnline = onlinePaymentBlock(invoice, payments, nextKind) === null;
+    }
+  }
 
   function StatusBadge() {
     if (status === "previous") return <Badge variant="secondary">Past</Badge>;
