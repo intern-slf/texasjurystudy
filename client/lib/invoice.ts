@@ -338,7 +338,7 @@ export function sameContent(a: InvoiceContent, b: InvoiceContent): boolean {
  * What to do with a case's invoice now:
  *   issue      none yet, and the case is billed
  *   revise     unpaid, and the case has changed (or it was voided and the case is back)
- *   void       unpaid, and the case was rejected or archived
+ *   void       the case was rejected or archived, and the invoice is not fully paid
  *   none       nothing: no invoice is due yet, it's paid, or it already matches
  */
 export function planInvoice({
@@ -356,9 +356,10 @@ export function planInvoice({
   paymentMade?: boolean;
 }): "issue" | "revise" | "void" | "none" {
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
-  if (booking?.paid_at || paymentMade) return "none";
+  if (booking?.paid_at) return "none";
+  if (isCancelled(theCase)) return record.voided_at ? "none" : "void";
+  if (paymentMade) return "none";
   if (record.voided_at) return isInvoiceable(theCase, booking) ? "revise" : "none";
-  if (isCancelled(theCase)) return "void";
   return sameContent(record, content) ? "none" : "revise";
 }
 

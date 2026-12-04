@@ -146,6 +146,22 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
     expect(planInvoice({ record, content, theCase, booking })).toBe(expected);
   });
 
+  it("voids a cancelled case even after a deposit, unless it is already voided or fully paid", () => {
+    const cancelled = aCase({ admin_status: "rejected" });
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: unpaid, paymentMade: true })).toBe("void");
+    expect(
+      planInvoice({
+        record: aRecord(contentFor(), { voided_at: heldSince }),
+        content: contentFor(),
+        theCase: cancelled,
+        booking: unpaid,
+        paymentMade: true,
+      })
+    ).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: paid, paymentMade: true })).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: aCase(), booking: unpaid, paymentMade: true })).toBe("none");
+  });
+
   it("compares lines field by field, whatever order the database returns their keys in", () => {
     const content = contentFor(aCase({ filters: FILTERS }));
     const fromDb = {
