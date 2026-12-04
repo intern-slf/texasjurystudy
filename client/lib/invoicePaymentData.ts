@@ -10,6 +10,7 @@ import {
   canMoveTo,
   checkoutEventOutcome,
   paymentMethodLabel,
+  sameModeRows,
   settleOutcome,
   type InvoicePaymentRow,
   type InvoicePaymentStatus,
@@ -52,14 +53,17 @@ export async function getInvoicePaymentsForCases(
   if (!caseIds.length) return byCase;
   const { data, error } = await supabaseAdmin
     .from("invoice_payments")
-    .select("case_id, status, payment_type")
+    .select("case_id, status, payment_type, livemode")
     .in("case_id", caseIds);
   if (error) throw new Error(`Couldn't read the cases' payments: ${error.message}`);
-  for (const row of (data ?? []) as {
+  const rows = (data ?? []) as {
     case_id: string;
     status: InvoicePaymentRow["status"];
     payment_type: InvoicePaymentRow["payment_type"];
-  }[]) {
+    livemode: boolean;
+  }[];
+  // A sandbox payment doesn't mark a live case's deposit paid, nor the reverse.
+  for (const row of sameModeRows(rows)) {
     byCase.set(row.case_id, [...(byCase.get(row.case_id) ?? []), row]);
   }
   return byCase;
@@ -75,11 +79,12 @@ export async function getPaymentsUnderway(caseIds: string[]): Promise<Map<string
   if (!caseIds.length) return underway;
   const { data, error } = await supabaseAdmin
     .from("invoice_payments")
-    .select("case_id, status")
+    .select("case_id, status, livemode")
     .in("case_id", caseIds)
     .in("status", ["processing", "review"]);
   if (error) throw new Error(`Couldn't read the cases' payments: ${error.message}`);
-  for (const row of (data ?? []) as { case_id: string; status: "processing" | "review" }[]) {
+  const rows = (data ?? []) as { case_id: string; status: "processing" | "review"; livemode: boolean }[];
+  for (const row of sameModeRows(rows)) {
     if (underway.get(row.case_id) !== "review") underway.set(row.case_id, row.status);
   }
   return underway;
@@ -302,9 +307,11 @@ export async function applyCheckoutEvent(event: Stripe.Event): Promise<string> {
 
     // The invoice as it stands now: the case may have changed since Checkout opened.
     const invoice = payment.case_id ? ((await syncInvoice(payment.case_id))?.invoice ?? null) : null;
+    // Only money from the event's own Stripe mode settles this payment: a
+    // sandbox payment never counts toward a live one, nor the reverse.
     const alreadyPaidCents = payment.case_id
       ? (await getInvoicePayments(payment.case_id))
-          .filter((p) => p.status === "succeeded" && p.id !== payment.id)
+          .filter((p) => p.status === "succeeded" && p.livemode === event.livemode && p.id !== payment.id)
           .reduce((sum, p) => sum + p.amount_cents, 0)
       : 0;
     // The invoice's own figure also includes a deposit an admin recorded as

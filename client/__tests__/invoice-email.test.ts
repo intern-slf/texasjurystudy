@@ -22,7 +22,7 @@ function data({
   paymentPlan = "scheduled" as "deposit" | "full" | "scheduled",
   approved = true,
   depositPaidAt = null as string | null,
-  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full" }[],
+  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full"; livemode: boolean }[],
   withSlot = true,
 } = {}) {
   const content = invoiceContent({
@@ -87,7 +87,7 @@ vi.mock("@/lib/requireAdmin", () => ({
 }));
 vi.mock("@/lib/invoiceData", () => ({ syncInvoice: mocks.syncInvoice }));
 vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: mocks.payments }));
-vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current }));
+vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current, stripeKeyIsLive: () => false }));
 vi.mock("@/lib/mail", async () => ({
   ...(await vi.importActual<typeof import("@/lib/mail")>("@/lib/mail")),
   sendEmail: mocks.sendEmail,
@@ -288,10 +288,10 @@ describe("emailInvoice", () => {
     mocks.syncInvoice.mockResolvedValue(
       data({
         paymentPlan: "deposit",
-        payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit" }],
+        payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit", livemode: false }],
       })
     );
-    mocks.payments.mockResolvedValue([{ status: "succeeded", amount_cents: 51000, payment_type: "deposit" }]);
+    mocks.payments.mockResolvedValue([{ status: "succeeded", amount_cents: 51000, payment_type: "deposit", livemode: false }]);
     await emailInvoice(CASE_ID);
     const { html } = mocks.sendEmail.mock.calls[0][0];
     expect(html).toContain("Your deposit is received");

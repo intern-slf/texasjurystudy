@@ -7,6 +7,7 @@ import {
   type PaymentKind,
   type PaymentSummary,
 } from "@/lib/paymentSchedule";
+import { stripeKeyIsLive } from "@/lib/stripe";
 
 export type { PaymentKind } from "@/lib/paymentSchedule";
 
@@ -47,6 +48,15 @@ export type InvoicePaymentRow = {
   method_last4: string | null;
 };
 
+/**
+ * The payment rows made in the Stripe mode this deployment runs in. A sandbox
+ * payment never counts as a live one, nor a live one as a sandbox's.
+ */
+export function sameModeRows<T extends Pick<InvoicePaymentRow, "livemode">>(rows: T[]): T[] {
+  const livemode = stripeKeyIsLive();
+  return rows.filter((p) => p.livemode === livemode);
+}
+
 /** What a payment was made with: the three method_ columns. */
 export type PaymentMethodInfo = Pick<InvoicePaymentRow, "method_type" | "method_brand" | "method_last4">;
 
@@ -73,24 +83,27 @@ export function onlinePaymentBlock(
     /** Succeeded money so far, for a check deposit the rows don't show. */
     paidCents?: number;
   },
-  payments: (Pick<InvoicePaymentRow, "status"> & Partial<Pick<InvoicePaymentRow, "amount_cents" | "payment_type">>)[],
+  payments: (Pick<InvoicePaymentRow, "status" | "livemode"> &
+    Partial<Pick<InvoicePaymentRow, "amount_cents" | "payment_type">>)[],
   kind: PaymentKind = "full"
 ): "paid" | "void" | "review" | "processing" | "not_scheduled" | "too_small" | "not_due" | null {
+  // A sandbox payment says nothing about a live invoice, nor the reverse.
+  const rows = sameModeRows(payments);
   if (
     invoice.status === "paid" ||
-    payments.some((p) => p.status === "succeeded" && (p.payment_type ?? "full") === "full")
+    rows.some((p) => p.status === "succeeded" && (p.payment_type ?? "full") === "full")
   ) {
     return "paid";
   }
   if (invoice.status === "void") return "void";
-  if (payments.some((p) => p.status === "review")) return "review";
-  if (payments.some((p) => p.status === "processing")) return "processing";
+  if (rows.some((p) => p.status === "review")) return "review";
+  if (rows.some((p) => p.status === "processing")) return "processing";
 
   const plan = invoice.paymentPlan;
   const approved = invoice.approved ?? true;
   const summary = summarizePayments(
     invoice.totalCents,
-    payments.map((p) => ({
+    rows.map((p) => ({
       amount_cents: p.amount_cents ?? 0,
       status: p.status,
       payment_type: p.payment_type ?? "full",
@@ -132,10 +145,10 @@ export function onlinePaymentBlock(
 /** The amount a new Checkout session should charge for this invoice and kind. */
 export function amountToPay(
   invoice: Pick<InvoiceView, "totalCents">,
-  payments: (Pick<InvoicePaymentRow, "status"> & Partial<Pick<InvoicePaymentRow, "amount_cents">>)[],
+  payments: (Pick<InvoicePaymentRow, "status" | "livemode"> & Partial<Pick<InvoicePaymentRow, "amount_cents">>)[],
   kind: PaymentKind
 ): number {
-  const paidCents = payments
+  const paidCents = sameModeRows(payments)
     .filter((p) => p.status === "succeeded")
     .reduce((sum, p) => sum + (p.amount_cents ?? 0), 0);
   return paymentAmountFor(kind, invoice.totalCents, paidCents);

@@ -157,14 +157,14 @@ describe("onlinePaymentBlock", () => {
 
   it("lets an unpaid or overdue invoice be paid", () => {
     expect(onlinePaymentBlock(owed, [])).toBeNull();
-    expect(onlinePaymentBlock({ ...owed, status: "overdue" }, [{ status: "expired" }, { status: "failed" }])).toBeNull();
+    expect(onlinePaymentBlock({ ...owed, status: "overdue" }, [{ status: "expired", livemode: false }, { status: "failed", livemode: false }])).toBeNull();
   });
 
   it("refuses a paid, void, in-flight or sub-50-cent invoice", () => {
     expect(onlinePaymentBlock({ ...owed, status: "paid" }, [])).toBe("paid");
-    expect(onlinePaymentBlock(owed, [{ status: "succeeded" }])).toBe("paid");
+    expect(onlinePaymentBlock(owed, [{ status: "succeeded", livemode: false }])).toBe("paid");
     expect(onlinePaymentBlock({ ...owed, status: "void" }, [])).toBe("void");
-    expect(onlinePaymentBlock(owed, [{ status: "processing" }])).toBe("processing");
+    expect(onlinePaymentBlock(owed, [{ status: "processing", livemode: false }])).toBe("processing");
     expect(onlinePaymentBlock({ ...owed, totalCents: 49 }, [])).toBe("too_small");
   });
 
@@ -187,7 +187,7 @@ describe("onlinePaymentBlock", () => {
     expect(onlinePaymentBlock(plan, [], "full")).toBeNull();
     // Not before approval, and not the deposit after it has arrived.
     expect(onlinePaymentBlock({ ...plan, approved: false }, [], "full")).toBe("not_due");
-    expect(onlinePaymentBlock(plan, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000 }], "deposit")).toBe(
+    expect(onlinePaymentBlock(plan, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000, livemode: false }], "deposit")).toBe(
       "paid"
     );
     // A check deposit counts even though it has no payment row.
@@ -197,13 +197,24 @@ describe("onlinePaymentBlock", () => {
   it("only asks for the balance once the deposit is in and the focus group has a day", () => {
     const plan = { ...owed, paymentPlan: "deposit" as const };
     expect(onlinePaymentBlock(plan, [], "balance")).toBe("not_due");
-    expect(onlinePaymentBlock(plan, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000 }], "balance")).toBeNull();
+    expect(onlinePaymentBlock(plan, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000, livemode: false }], "balance")).toBeNull();
     expect(
-      onlinePaymentBlock({ ...plan, dueAt: null }, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000 }], "balance")
+      onlinePaymentBlock({ ...plan, dueAt: null }, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000, livemode: false }], "balance")
     ).toBe("not_scheduled");
     // Other plans have no 30/70 balance.
     expect(onlinePaymentBlock({ ...plan, paymentPlan: "full" as const }, [], "balance")).toBe("not_due");
     expect(onlinePaymentBlock({ ...plan, paymentPlan: "scheduled" as const }, [], "balance")).toBe("not_due");
+  });
+
+  it("ignores a succeeded payment from the other Stripe mode", () => {
+    mocks.live.current = true;
+    const plan = { ...owed, paymentPlan: "deposit" as const, dueAt: null };
+    const sandboxDeposit = [
+      { status: "succeeded" as const, payment_type: "deposit" as const, amount_cents: 45000, livemode: false },
+    ];
+    // A sandbox deposit doesn't make a live invoice's deposit paid.
+    expect(onlinePaymentBlock(plan, sandboxDeposit, "deposit")).toBeNull();
+    expect(onlinePaymentBlock(plan, [{ ...sandboxDeposit[0], livemode: true }], "deposit")).toBe("paid");
   });
 
   it("asks for the pay-in-full plan once approved, even before the focus group has a day", () => {
@@ -846,6 +857,26 @@ describe("applyCheckoutEvent", () => {
     expect(db.rows("requestee_slot_bookings")).toEqual([]);
   });
 
+  it("ignores another Stripe mode's money when settling this payment", async () => {
+    // A live deployment: the case was paid by a sandbox deposit, which is not
+    // money received on the live invoice, so the live deposit still pays it.
+    mocks.live.current = true;
+    db.reset({
+      invoice_payments: [
+        payment({ amount_cents: 45000, payment_type: "deposit", livemode: true }),
+        payment({ id: "pay-test", stripe_checkout_session_id: "cs_test", amount_cents: 45000, payment_type: "deposit", livemode: false, status: "succeeded" }),
+      ],
+      requestee_slot_bookings: [],
+    });
+    mocks.syncInvoice.mockResolvedValue(invoiceData({ paymentPlan: "deposit" }));
+    const liveEvent = { ...event("checkout.session.completed", { payment_status: "paid", amount_total: 45000 }), livemode: true };
+    const { applyCheckoutEvent } = await import("@/lib/invoicePaymentData");
+
+    expect(await applyCheckoutEvent(liveEvent as never)).toBe("deposit paid");
+    expect(db.rows("invoice_payments").find((p) => p.id === "pay-1")).toMatchObject({ status: "succeeded" });
+    expect(db.rows("invoice_payments").find((p) => p.id === "pay-test")).toMatchObject({ status: "succeeded" });
+  });
+
   it("closes the case's other open payment pages once it's paid", async () => {
     db.reset({
       invoice_payments: [payment(), payment({ id: "pay-2", stripe_checkout_session_id: "cs_tab2", status: "expired" })],
@@ -858,6 +889,25 @@ describe("applyCheckoutEvent", () => {
     expect(await apply("checkout.session.completed", { payment_status: "paid" })).toBe("paid");
     expect(mocks.stripe.checkout.sessions.expire).toHaveBeenCalledWith("cs_tab2");
     expect(db.rows("invoice_payments").find((p) => p.id === "pay-2")?.status).toBe("expired");
+  });
+});
+
+describe("dashboard payment rows", () => {
+  it("only reports payments made in this deployment's Stripe mode", async () => {
+    mocks.live.current = true;
+    db.reset({
+      invoice_payments: [
+        payment({ id: "pay-live", status: "succeeded", livemode: true }),
+        payment({ id: "pay-test", stripe_checkout_session_id: "cs_test", status: "succeeded", livemode: false }),
+        payment({ id: "pay-processing", stripe_checkout_session_id: "cs_processing", status: "processing", livemode: false }),
+      ],
+    });
+    const { getInvoicePaymentsForCases, getPaymentsUnderway } = await import("@/lib/invoicePaymentData");
+
+    const rows = await getInvoicePaymentsForCases([CASE_ID]);
+    expect(rows.get(CASE_ID)).toHaveLength(1);
+    expect(rows.get(CASE_ID)?.[0]).toMatchObject({ status: "succeeded", payment_type: "full" });
+    expect(await getPaymentsUnderway([CASE_ID])).toEqual(new Map());
   });
 });
 

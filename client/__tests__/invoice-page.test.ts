@@ -48,7 +48,7 @@ function data({
   paymentPlan = "scheduled" as "deposit" | "full" | "scheduled",
   approved = true,
   booking = {} as { deposit_paid_at?: string | null; slot?: typeof slot | null },
-  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full" }[],
+  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full"; livemode: boolean }[],
   nowMs = Date.parse(ct("2026-10-22", "09:00")),
 } = {}) {
   return {
@@ -106,7 +106,7 @@ vi.mock("@/components/EmailInvoiceButton", () => ({
 vi.mock("@/components/PayInvoiceButton", () => ({
   default: ({ amountLabel }: { amountLabel: string }) => `[pay: ${amountLabel}]`,
 }));
-vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current }));
+vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current, stripeKeyIsLive: () => false }));
 vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: async () => mocks.payments.current }));
 
 describe("invoice page", () => {
@@ -232,7 +232,7 @@ describe("invoice page", () => {
       mocks.syncInvoice.mockResolvedValue(
         data({
           paymentPlan: "deposit",
-          payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit" }],
+          payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit", livemode: false }],
         })
       );
       const html = await render();
@@ -300,10 +300,10 @@ describe("invoice page", () => {
       mocks.syncInvoice.mockResolvedValue(
         data({
           paymentPlan: "deposit",
-          payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit" }],
+          payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit", livemode: false }],
         })
       );
-      mocks.payments.current = [{ status: "succeeded", amount_cents: 51000, payment_type: "deposit" }];
+      mocks.payments.current = [{ status: "succeeded", amount_cents: 51000, payment_type: "deposit", livemode: false }];
       const html = await render();
       expect((html.match(/\[pay: \$1,190\.00\]/g) ?? []).length).toBe(2);
       expect(html).not.toContain("[pay: $510.00]");
@@ -335,7 +335,7 @@ describe("invoice page", () => {
     });
 
     it("says a bank payment is on its way instead of offering another", async () => {
-      mocks.payments.current = [{ status: "processing" }];
+      mocks.payments.current = [{ status: "processing", livemode: false }];
       const html = await render();
       expect(html).not.toContain("[pay:");
       expect(html).toContain("bank payment for this invoice is on its way");
@@ -350,7 +350,7 @@ describe("invoice page", () => {
 
     it("says what a paid invoice was paid with, even with online payment off", async () => {
       mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
-      mocks.payments.current = [{ status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242" }];
+      mocks.payments.current = [{ status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242", livemode: false }];
       expect(await render()).toContain("Visa ending in 4242");
       mocks.payOnline.current = false;
       expect(await render()).toContain("Visa ending in 4242");

@@ -217,6 +217,21 @@ describe("invoiceView: the kept invoice, with where payment stands now", () => {
     const noName = aRecord({ ...contentFor(), billed_to_name: null });
     expect(view({ record: noName, booking: null, slot: null }).billedTo.name).toBe("jane@firm.com");
   });
+
+  it("counts only payments made in this deployment's Stripe mode", () => {
+    const sandboxDeposit = [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit" as const, livemode: false }];
+    const liveDeposit = [{ ...sandboxDeposit[0], livemode: true }];
+    const key = process.env.STRIPE_SECRET_KEY;
+    process.env.STRIPE_SECRET_KEY = "sk_live_test";
+    try {
+      // A sandbox deposit is not money received on the live invoice.
+      expect(view({ payments: sandboxDeposit })).toMatchObject({ paidCents: 0, depositPaid: false });
+      expect(view({ payments: liveDeposit })).toMatchObject({ paidCents: 51000, depositPaid: true });
+    } finally {
+      if (key === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = key;
+    }
+  });
 });
 
 describe("invoiceCheckPayable: who to make a check out to", () => {

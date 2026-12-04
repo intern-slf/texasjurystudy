@@ -12,6 +12,7 @@ import {
   type InvoiceView,
 } from "@/lib/invoice";
 import type { PaymentLedgerRow } from "@/lib/paymentSchedule";
+import { sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 
 /**
  * Keeps a case's invoice in public.invoices (20261023_invoices.sql) and reads
@@ -69,7 +70,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     // module: the succeeded rows are what freeze an invoice after a deposit.
     supabaseAdmin
       .from("invoice_payments")
-      .select("amount_cents, status, payment_type")
+      .select("amount_cents, status, payment_type, livemode")
       .eq("case_id", caseId),
   ]);
   if (invoiceError) throw new Error(`Couldn't read the invoice: ${invoiceError.message}`);
@@ -92,7 +93,11 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   let record = (stored as InvoiceRecord | null) ?? null;
   const nowIso = new Date(nowMs).toISOString();
 
-  const payments = (paymentRows ?? []) as Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type">[];
+  const payments = sameModeRows(
+    (paymentRows ?? []) as (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> &
+      Pick<InvoicePaymentRow, "livemode">)[]
+  );
+  // A sandbox payment never freezes a live invoice, nor a live one a sandbox's.
   const paymentMade =
     !!booking?.deposit_paid_at || payments.some((p) => p.status === "succeeded");
   const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";

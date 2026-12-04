@@ -29,7 +29,7 @@ export function invoiceEmailSubject(invoice: Pick<InvoiceView, "number" | "caseT
 export function invoiceEmailHtml(
   caseId: string,
   invoice: InvoiceView,
-  payments: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[] | null = []
+  payments: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode">[] | null = []
 ): string {
   const paid = invoice.status === "paid";
   const overdue = invoice.status === "overdue";
@@ -203,7 +203,7 @@ export async function sendInvoiceEmail(args: {
   caseId: string;
   invoice: InvoiceView;
   pdf: Uint8Array;
-  payments?: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[] | null;
+  payments?: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode">[] | null;
 }): Promise<{ attached: boolean }> {
   const result = await sendEmail({
     to: args.to,

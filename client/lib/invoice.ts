@@ -18,6 +18,7 @@ import {
   type PaymentLedgerRow,
   type PaymentPlan,
 } from "@/lib/paymentSchedule";
+import { sameModeRows } from "@/lib/invoicePayment";
 
 /**
  * The invoice a law firm gets for a case (app/invoice/[caseId]), kept in
@@ -381,11 +382,15 @@ export function invoiceView({
   nowMs: number;
   paymentPlan?: PaymentPlan;
   approved?: boolean;
-  payments?: Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type">[];
+  payments?: (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> & {
+    livemode: boolean;
+  })[];
 }): InvoiceView {
   const paidAt = booking?.paid_at ?? null;
   const due = !paidAt && !record.voided_at ? paymentDueAt({ slot, sessionDate: sessionTime?.sessionDate }) : null;
-  const summary = summarizePayments(record.total_cents, payments, !!booking?.deposit_paid_at);
+  // Only rows from this deployment's Stripe mode count: a sandbox payment
+  // never pays a live invoice, nor a live one a sandbox's.
+  const summary = summarizePayments(record.total_cents, sameModeRows(payments), !!booking?.deposit_paid_at);
 
   let status: InvoiceStatus;
   if (paidAt) status = "paid";
