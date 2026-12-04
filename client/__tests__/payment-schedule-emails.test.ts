@@ -48,6 +48,7 @@ describe("payment schedule emails", () => {
       depositCents: 51000,
       balanceCents: 119000,
       totalCents: 170000,
+      payOnline: true,
     });
     const body = html();
     expect(body).toContain("30% deposit due now");
@@ -57,16 +58,47 @@ describe("payment schedule emails", () => {
     expect(body).toContain("pay the full $1,700.00 up front");
   });
 
+  it("points an approved firm at a check for the deposit when online payment is off", async () => {
+    await sendApprovalEmail("jane@firm.com", "Smith v. Jones", {
+      plan: "deposit",
+      depositCents: 51000,
+      balanceCents: 119000,
+      totalCents: 170000,
+      payOnline: false,
+    });
+    const body = html();
+    expect(body).toContain(
+      "You can pay the deposit by check — the details are on your invoice — or pay the full $1,700.00 up front if you prefer."
+    );
+    expect(body).not.toContain("pay the deposit online");
+  });
+
   it("tells an approved firm on the pay-in-full plan that the invoice is due", async () => {
     await sendApprovalEmail("jane@firm.com", "Smith v. Jones", {
       plan: "full",
       depositCents: 51000,
       balanceCents: 119000,
       totalCents: 170000,
+      payOnline: true,
     });
     const body = html();
     expect(body).toContain("Your invoice of <strong>$1,700.00</strong> is ready to pay online");
     expect(body).not.toContain("30% deposit");
+  });
+
+  it("points an approved pay-in-full firm at a check when online payment is off", async () => {
+    await sendApprovalEmail("jane@firm.com", "Smith v. Jones", {
+      plan: "full",
+      depositCents: 51000,
+      balanceCents: 119000,
+      totalCents: 170000,
+      payOnline: false,
+    });
+    const body = html();
+    expect(body).toContain(
+      "Your invoice of <strong>$1,700.00</strong> is ready on your case page; the details for paying by check are on it."
+    );
+    expect(body).not.toContain("ready to pay online");
   });
 
   it("says nothing about payment on a legacy one-payment approval", async () => {
@@ -75,6 +107,7 @@ describe("payment schedule emails", () => {
       depositCents: 51000,
       balanceCents: 119000,
       totalCents: 170000,
+      payOnline: true,
     });
     const body = html();
     expect(body).not.toContain("30% deposit");

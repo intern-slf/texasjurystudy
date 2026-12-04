@@ -649,7 +649,14 @@ export async function sendPresenceDeclinedEmail(
 export async function sendApprovalEmail(
   to: string,
   caseTitle: string,
-  payment?: { plan: "deposit" | "full" | "scheduled"; depositCents: number; balanceCents: number; totalCents: number }
+  payment?: {
+    plan: "deposit" | "full" | "scheduled";
+    depositCents: number;
+    balanceCents: number;
+    totalCents: number;
+    /** Online payment is off until Stripe is configured; then it's check only. */
+    payOnline: boolean;
+  }
 ) {
   const money = (cents: number) =>
     new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
@@ -665,12 +672,20 @@ export async function sendApprovalEmail(
       </tr>
     </table>
     <p style="margin:0 0 28px;font-size:14px;color:#475569;">
-      You can pay the deposit online from your invoice, or pay the full ${money(payment.totalCents)} up front if you prefer.
+      ${
+        payment.payOnline
+          ? `You can pay the deposit online from your invoice, or pay the full ${money(payment.totalCents)} up front if you prefer.`
+          : `You can pay the deposit by check — the details are on your invoice — or pay the full ${money(payment.totalCents)} up front if you prefer.`
+      }
     </p>`
       : payment.plan === "full"
         ? `
     <p style="margin:0 0 28px;font-size:14px;color:#475569;">
-      Your invoice of <strong>${money(payment.totalCents)}</strong> is ready to pay online from your case page.
+      ${
+        payment.payOnline
+          ? `Your invoice of <strong>${money(payment.totalCents)}</strong> is ready to pay online from your case page.`
+          : `Your invoice of <strong>${money(payment.totalCents)}</strong> is ready on your case page; the details for paying by check are on it.`
+      }
     </p>`
         : ""
     : "";

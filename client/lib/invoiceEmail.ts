@@ -29,16 +29,19 @@ export function invoiceEmailSubject(invoice: Pick<InvoiceView, "number" | "caseT
 export function invoiceEmailHtml(
   caseId: string,
   invoice: InvoiceView,
-  payments: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[] = []
+  payments: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[] | null = []
 ): string {
   const paid = invoice.status === "paid";
   const overdue = invoice.status === "overdue";
   // The payment the firm can make from this email: the deposit once approved,
   // otherwise the balance/full amount. Mirrors onlinePaymentBlock so the
-  // email never offers a payment the invoice page would refuse.
+  // email never offers a payment the invoice page would refuse. Null means
+  // the payments couldn't be read, so no online payment is offered: one may
+  // be processing.
   const schedule = invoice.paymentPlan === "deposit";
   const kind = schedule ? (invoice.depositPaid ? "balance" : "deposit") : "full";
   const payable =
+    payments !== null &&
     onlinePaymentEnabled() &&
     (invoice.paymentPlan === "scheduled"
       ? // The old one-payment flow: payable once the focus group has a day.
@@ -200,7 +203,7 @@ export async function sendInvoiceEmail(args: {
   caseId: string;
   invoice: InvoiceView;
   pdf: Uint8Array;
-  payments?: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[];
+  payments?: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[] | null;
 }): Promise<{ attached: boolean }> {
   const result = await sendEmail({
     to: args.to,

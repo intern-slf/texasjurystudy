@@ -231,6 +231,20 @@ describe("emailInvoice", () => {
     expect(pdfHas("Visa ending in 4242")).toBe(false);
   });
 
+  it("doesn't offer online payment when the payments can't be read", async () => {
+    // A bank payment may be processing; an empty list would look like none is.
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit" }));
+    mocks.payments.mockRejectedValue(new Error("db down"));
+    expect(await emailInvoice(CASE_ID)).toEqual({ ok: true, sentTo: "jane@firm.com" });
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("You can pay online");
+    expect(html).toContain("View Invoice Online");
+    expect(html).not.toContain("View &amp; Pay Online");
+    expect(html).toContain("30% deposit due now");
+    expect(pdfHas("30% deposit due now")).toBe(true);
+  });
+
   it("reads the payment rows for an unpaid invoice too, to say what's due now", async () => {
     await emailInvoice(CASE_ID);
     expect(mocks.payments).toHaveBeenCalledWith(CASE_ID);

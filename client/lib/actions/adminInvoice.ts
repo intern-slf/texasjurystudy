@@ -40,7 +40,9 @@ export async function emailInvoice(caseId: string): Promise<Result> {
   if (!to) return fail("The firm has no email address on file. Download the PDF and send it directly.");
 
   // The schedule and the "paid with" line both depend on this. A failed read
-  // just leaves the payment summary at its defaults.
+  // leaves the payment summary at its defaults, and the email doesn't offer
+  // online payment: a bank payment may be processing and `[]` would look like
+  // none is.
   const payments = await getInvoicePayments(caseId).catch((err) => {
     console.error("[emailInvoice] couldn't read online payments:", err);
     return null;
@@ -57,7 +59,7 @@ export async function emailInvoice(caseId: string): Promise<Result> {
 
   let attached: boolean;
   try {
-    ({ attached } = await sendInvoiceEmail({ to, caseId, invoice, pdf, payments: payments ?? [] }));
+    ({ attached } = await sendInvoiceEmail({ to, caseId, invoice, pdf, payments }));
   } catch (err) {
     console.error("[emailInvoice] email failed:", err);
     return fail(`The email to ${to} failed. Try again in a minute.`);
