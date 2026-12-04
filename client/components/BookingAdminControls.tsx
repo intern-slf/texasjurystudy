@@ -89,6 +89,7 @@ export default function BookingAdminControls({ booking, openSlots, openSlotsUnav
             depositPaid={!!booking.depositPaid}
             depositPaidBy={booking.depositPaidBy ?? null}
             paid={booking.state === "paid"}
+            showMarkPaid={false}
           />
         )}
 

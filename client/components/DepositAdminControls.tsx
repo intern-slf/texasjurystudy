@@ -15,6 +15,11 @@ type Props = {
   depositPaidBy: string | null;
   /** The case is paid in full, so there is no deposit left to record or undo. */
   paid: boolean;
+  /**
+   * Offer the catch-all "Mark paid in full" button and its paid label. The
+   * booked slot's controls have their own, so they turn this off.
+   */
+  showMarkPaid?: boolean;
 };
 
 /**
@@ -23,7 +28,14 @@ type Props = {
  * page's no-slot panel (an in-person case never books, but its payment is due
  * at approval all the same).
  */
-export default function DepositAdminControls({ caseId, depositPlan, depositPaid, depositPaidBy, paid }: Props) {
+export default function DepositAdminControls({
+  caseId,
+  depositPlan,
+  depositPaid,
+  depositPaidBy,
+  paid,
+  showMarkPaid = true,
+}: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState<{ tone: "error" | "warning"; text: string } | null>(null);
@@ -48,19 +60,23 @@ export default function DepositAdminControls({ caseId, depositPlan, depositPaid,
 
   // A paid case has nothing left to record or undo; the paid mark covers the
   // deposit too.
-  if (paid) return <span className="text-xs font-medium text-green-700">Paid in full</span>;
+  if (paid) {
+    return showMarkPaid ? <span className="text-xs font-medium text-green-700">Paid in full</span> : null;
+  }
 
   return (
     <>
-      <Button
-        type="button"
-        size="sm"
-        variant="outline"
-        disabled={pending}
-        onClick={() => run(() => markBookingPaid(caseId))}
-      >
-        Mark paid in full
-      </Button>
+      {showMarkPaid && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={pending}
+          onClick={() => run(() => markBookingPaid(caseId))}
+        >
+          Mark paid in full
+        </Button>
+      )}
 
       {depositPlan &&
         (depositPaid ? (
