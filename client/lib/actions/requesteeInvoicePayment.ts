@@ -10,6 +10,7 @@ import {
   CHECKOUT_TTL_MINUTES,
   onlinePaymentBlock,
   PAYMENT_KIND_LABEL,
+  sameModeRows,
   STRIPE_MIN_CHARGE_CENTS,
 } from "@/lib/invoicePayment";
 import { isPaymentKind, type PaymentKind } from "@/lib/paymentSchedule";
@@ -106,7 +107,7 @@ export async function startInvoicePayment(caseId: string, kind: PaymentKind = "f
   const back = await returnUrl();
 
   try {
-    for (const p of payments.filter((p) => p.status === "open")) {
+    for (const p of sameModeRows(payments).filter((p) => p.status === "open")) {
       const session = await stripe.checkout.sessions.retrieve(p.stripe_checkout_session_id);
       // Reused only if it returns the firm to where it is now.
       if (

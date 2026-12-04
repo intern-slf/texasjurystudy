@@ -1003,6 +1003,31 @@ describe("closeOpenPayments", () => {
     mocks.stripe.checkout.sessions.expire.mockRejectedValueOnce(new Error("session is not open"));
     expect(await close()).toBe("in_flight");
   });
+
+  it("leaves the other Stripe mode's open rows alone: this key can't retrieve them", async () => {
+    mocks.live.current = true;
+    db.reset({ invoice_payments: [payment({ livemode: false })] });
+
+    expect(await close()).toBe("clear");
+    expect(mocks.stripe.checkout.sessions.retrieve).not.toHaveBeenCalled();
+    expect(db.rows("invoice_payments")[0].status).toBe("open");
+
+    // The same row in this deployment's mode is still retrieved and expired.
+    db.reset({ invoice_payments: [payment({ livemode: true })] });
+    mocks.stripe.checkout.sessions.retrieve.mockResolvedValue({ id: "cs_old", status: "open" });
+    expect(await close()).toBe("clear");
+    expect(mocks.stripe.checkout.sessions.retrieve).toHaveBeenCalledWith("cs_old");
+    expect(mocks.stripe.checkout.sessions.expire).toHaveBeenCalledWith("cs_old");
+    expect(db.rows("invoice_payments")[0].status).toBe("expired");
+  });
+
+  it("isn't blocked by a bank payment processing in the other Stripe mode", async () => {
+    db.reset({ invoice_payments: [payment({ livemode: true, status: "processing" })] });
+    mocks.live.current = false;
+
+    expect(await close()).toBe("clear");
+    expect(mocks.stripe.checkout.sessions.retrieve).not.toHaveBeenCalled();
+  });
 });
 
 describe("the webhook route", () => {

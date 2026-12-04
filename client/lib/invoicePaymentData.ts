@@ -235,7 +235,11 @@ export async function markCaseDepositPaidOnline(
  * recorded yet. Throws when Stripe or the database can't be reached.
  */
 export async function closeOpenPayments(caseId: string, keep?: string): Promise<"clear" | "in_flight"> {
-  const payments = (await getInvoicePayments(caseId)).filter((p) => p.stripe_checkout_session_id !== keep);
+  // The other Stripe mode's rows are invisible to this key (a live key can't
+  // retrieve a test session), so leave them alone; they expire on their own in Stripe.
+  const payments = sameModeRows(await getInvoicePayments(caseId)).filter(
+    (p) => p.stripe_checkout_session_id !== keep
+  );
   let inFlight = payments.some((p) => p.status === "processing");
   const open = payments.filter((p) => p.status === "open");
   if (!open.length) return inFlight ? "in_flight" : "clear";
