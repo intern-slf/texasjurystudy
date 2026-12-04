@@ -216,8 +216,8 @@ describe("emailInvoice", () => {
   it("says on a paid invoice's PDF what it was paid with", async () => {
     mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
     mocks.payments.mockResolvedValue([
-      { status: "expired", method_type: null, method_brand: null, method_last4: null },
-      { status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242" },
+      { status: "expired", method_type: null, method_brand: null, method_last4: null, livemode: false },
+      { status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242", livemode: false },
     ]);
     expect(await emailInvoice(CASE_ID)).toEqual({ ok: true, sentTo: "jane@firm.com" });
     expect(pdfHas("Visa ending in 4242")).toBe(true);
@@ -310,6 +310,19 @@ describe("emailInvoice", () => {
     const { html } = mocks.sendEmail.mock.calls[0][0];
     expect(html).toContain("Your deposit is received");
     expect(html).toContain("$1,190.00");
+  });
+
+  it("leaves the payment schedule off a paid 30/70 invoice", async () => {
+    mocks.syncInvoice.mockResolvedValue(
+      data({ paymentPlan: "deposit", paidAt: ct("2026-10-21", "16:00") })
+    );
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Total paid");
+    expect(html).not.toContain("Payment schedule");
+    expect(html).not.toContain("Due now");
+    expect(pdfHas("30% deposit (due now)")).toBe(false);
+    expect(pdfHas("Received so far")).toBe(false);
   });
 
   it("asks for the whole invoice on the pay-in-full plan, with no 30/70 schedule", async () => {

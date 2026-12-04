@@ -23,6 +23,8 @@ export type CasePayment = {
   paymentPlan?: "deposit" | "full" | "scheduled";
   /** The deposit has been received (online or by check). */
   depositPaid?: boolean;
+  /** The case was rejected, so nothing is asked for. */
+  rejected?: boolean;
   /** 30% of the invoice, for the deposit label. */
   depositCents?: number;
   /** A bank payment clearing, or a payment we're checking. */
@@ -32,8 +34,9 @@ export type CasePayment = {
 
 type PaymentState = "paid" | "processing" | "review" | "overdue" | "deposit_due" | "deposit_paid" | "due";
 
-function paymentState({ dueAt, paid, approved, paymentPlan, depositPaid, underway, nowMs }: CasePayment): PaymentState | null {
+function paymentState({ dueAt, paid, rejected, approved, paymentPlan, depositPaid, underway, nowMs }: CasePayment): PaymentState | null {
   if (paid) return "paid";
+  if (rejected) return null;
   if (underway) return underway;
   const plan = paymentPlan ?? "scheduled";
   if (plan === "deposit") {

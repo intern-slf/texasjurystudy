@@ -39,6 +39,10 @@ export function invoiceEmailHtml(
   // the payments couldn't be read, so no online payment is offered: one may
   // be processing.
   const schedule = invoice.paymentPlan === "deposit";
+  // The installment table is for money still owed: a paid or void invoice has
+  // no "Due now" or "Received so far" left to show.
+  const scheduleShown =
+    invoice.paymentPlan === "deposit" && invoice.status !== "paid" && invoice.status !== "void";
   const kind = schedule ? (invoice.depositPaid ? "balance" : "deposit") : "full";
   const payable =
     payments !== null &&
@@ -138,7 +142,7 @@ export function invoiceEmailHtml(
     </table>
 
     ${
-      schedule
+      scheduleShown
         ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:6px;margin:0 0 16px;">
       <tr><td colspan="2" style="padding:12px 20px 4px;${LABEL}">Payment schedule</td></tr>
       <tr>

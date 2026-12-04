@@ -83,6 +83,13 @@ describe("CasePaymentPrompt", () => {
     );
   });
 
+  it("asks for nothing on a rejected case, even with a deposit in", () => {
+    const rejected = { rejected: true, paymentPlan: "deposit", approved: true, depositPaid: true } as const;
+    expect(render(rejected)).toBe("");
+    expect(render({ ...rejected, dueAt: null })).toBe("");
+    expect(render({ ...rejected, paid: true })).toContain("Invoice paid");
+  });
+
   it("asks for the whole invoice once approved on the pay-in-full plan", () => {
     const html = render({ dueAt: null, paymentPlan: "full", approved: true });
     expect(html).toContain("Your invoice is due now.");

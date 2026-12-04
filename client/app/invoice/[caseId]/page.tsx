@@ -22,7 +22,7 @@ import EmailInvoiceButton from "@/components/EmailInvoiceButton";
 import PayInvoiceButton from "@/components/PayInvoiceButton";
 import PaymentNotice from "@/components/PaymentNotice";
 import { getInvoicePayments } from "@/lib/invoicePaymentData";
-import { invoicePaidWith, onlinePaymentBlock, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import { invoicePaidWith, onlinePaymentBlock, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 import { onlinePaymentEnabled } from "@/lib/stripe";
 import type { PaymentKind } from "@/lib/paymentSchedule";
 
@@ -123,11 +123,14 @@ export default async function InvoicePage({
   });
   const blockFor = (kind: PaymentKind) =>
     payments ? onlinePaymentBlock(invoice, payments, kind) : ("unavailable" as const);
-  const paidWith = paid ? invoicePaidWith(payments) : null;
-  const underway = payments
-    ? payments.some((p) => p.status === "review")
+  // The page runs in one Stripe mode: a sandbox payment says nothing about a
+  // live invoice, nor the reverse.
+  const modeRows = payments ? sameModeRows(payments) : null;
+  const paidWith = paid ? invoicePaidWith(modeRows) : null;
+  const underway = modeRows
+    ? modeRows.some((p) => p.status === "review")
       ? "review"
-      : payments.some((p) => p.status === "processing")
+      : modeRows.some((p) => p.status === "processing")
         ? "processing"
         : null
     : null;
@@ -322,7 +325,7 @@ export default async function InvoicePage({
             );
           })()}
 
-          {invoice.paymentPlan === "deposit" && (
+          {invoice.paymentPlan === "deposit" && invoice.status !== "paid" && invoice.status !== "void" && (
             <div className="mt-4 rounded-xl border border-slate-200 px-6 py-5 sm:px-7">
               <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Payment schedule</p>
               <dl className="mt-3 space-y-2 text-sm">

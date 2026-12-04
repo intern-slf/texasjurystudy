@@ -5,7 +5,7 @@ import { syncInvoice } from "@/lib/invoiceData";
 import { sendInvoiceEmail } from "@/lib/invoiceEmail";
 import { renderInvoicePdf } from "@/lib/invoicePdf";
 import { getInvoicePayments } from "@/lib/invoicePaymentData";
-import { invoicePaidWith } from "@/lib/invoicePayment";
+import { invoicePaidWith, sameModeRows } from "@/lib/invoicePayment";
 
 // An admin action, so it starts with requireAdmin(): as a server action it can
 // be called by anyone signed in, with any arguments.
@@ -47,7 +47,8 @@ export async function emailInvoice(caseId: string): Promise<Result> {
     console.error("[emailInvoice] couldn't read online payments:", err);
     return null;
   });
-  const paidWith = invoice.status === "paid" ? invoicePaidWith(payments) : null;
+  const paidWith =
+    invoice.status === "paid" ? invoicePaidWith(payments ? sameModeRows(payments) : null) : null;
 
   let pdf: Uint8Array;
   try {

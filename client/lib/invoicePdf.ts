@@ -310,7 +310,8 @@ export async function renderInvoicePdf(invoice: InvoiceView, paidWith: string | 
   /* PAYMENT SCHEDULE, then the total and where to mail a check, kept together. */
   const checks = invoiceCheckPayable(invoice);
   const checksHeight = checks ? 30 + 17 + checks.addressLines.length * 14 : 0;
-  const schedule = invoice.paymentPlan === "deposit";
+  const schedule =
+    invoice.paymentPlan === "deposit" && invoice.status !== "paid" && invoice.status !== "void";
   const scheduleRows = schedule ? 4 : 0;
   const scheduleHeight = schedule ? 24 + scheduleRows * 18 + 16 : 0;
   if (top + 24 + scheduleHeight + 56 + checksHeight > FOOTER_TOP - 16) {

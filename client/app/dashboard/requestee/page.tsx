@@ -232,6 +232,7 @@ export default async function RequesteeDashboard({
     return {
       dueAt: paymentDueAt({ slot: heldSlotByCase.get(c.id), sessionDate: sessionTimeOf(c)?.sessionDate }),
       paid: paidCaseIds.has(c.id),
+      rejected: c.admin_status === "rejected",
       approved: c.admin_status === "approved" || c.admin_status === "submitted",
       paymentPlan: plan,
       depositPaid: depositPaidCaseIds.has(c.id),
