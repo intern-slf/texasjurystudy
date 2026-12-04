@@ -30,11 +30,21 @@ export interface ReceiptPriceBreakdown {
   filterCostCents: number;
   /** Base plus filters, before any discount. */
   subtotalCents: number;
-  /** The case's discount, a whole percentage, or null for none (lib/promoCode.ts). */
+  /**
+   * The presenter discount, a whole percentage, or null for none
+   * (lib/presenterDiscount.ts). It comes off the subtotal first.
+   */
+  presenterDiscountPercent: number | null;
+  /** What the presenter discount takes off, as a positive number; 0 without one. */
+  presenterDiscountCents: number;
+  /**
+   * The case's promo discount, a whole percentage, or null for none
+   * (lib/promoCode.ts). It applies to what's left after the presenter discount.
+   */
   discountPercent: number | null;
-  /** What the discount takes off, as a positive number; 0 without one. */
+  /** What the promo discount takes off, as a positive number; 0 without one. */
   discountCents: number;
-  /** What the firm pays: the subtotal less the discount. */
+  /** What the firm pays: the subtotal less the presenter discount and the promo discount. */
   totalCostCents: number;
 }
 
@@ -78,11 +88,28 @@ export function billableHours(hoursRequested?: number | null): number {
   return hoursRequested && hoursRequested > 0 ? hoursRequested : 1;
 }
 
-/** The subtotal, discount and total, from what the case costs before the discount. */
-function withDiscount(subtotalCents: number, discountPercent: number | null | undefined) {
+/**
+ * The subtotal, both discounts and the total, from what the case costs before
+ * them. The presenter discount comes off the subtotal first, then the promo
+ * percentage off what's left: 25% then 10% takes $1,000 to $750 to $675.
+ */
+function withDiscount(
+  subtotalCents: number,
+  presenterDiscountPercent: number | null | undefined,
+  discountPercent: number | null | undefined
+) {
+  const presenterPercent = isValidPercentOff(presenterDiscountPercent) ? presenterDiscountPercent : null;
+  const presenterOff = presenterPercent ? discountCents(subtotalCents, presenterPercent) : 0;
   const percent = isValidPercentOff(discountPercent) ? discountPercent : null;
-  const off = percent ? discountCents(subtotalCents, percent) : 0;
-  return { subtotalCents, discountPercent: percent, discountCents: off, totalCostCents: subtotalCents - off };
+  const off = percent ? discountCents(subtotalCents - presenterOff, percent) : 0;
+  return {
+    subtotalCents,
+    presenterDiscountPercent: presenterPercent,
+    presenterDiscountCents: presenterOff,
+    discountPercent: percent,
+    discountCents: off,
+    totalCostCents: subtotalCents - presenterOff - off,
+  };
 }
 
 export function calculateReceiptPrice(
@@ -90,8 +117,10 @@ export function calculateReceiptPrice(
   hoursRequested?: number | null,
   /** Omitted means online — the historical behaviour and the column default. */
   deliveryMode?: DeliveryMode | string | null,
-  /** The case's promo discount, a whole percentage off the total. Omitted, none. */
-  discountPercent?: number | null
+  /** The case's promo discount, a whole percentage off what the presenter discount leaves. Omitted, none. */
+  discountPercent?: number | null,
+  /** The presenter discount, a whole percentage off the subtotal first. Omitted, none. */
+  presenterDiscountPercent?: number | null
 ): ReceiptPriceBreakdown {
   const mode = deliveryMode ? normalizeDeliveryMode(deliveryMode) : DEFAULT_DELIVERY_MODE;
   const ratePerHour = baseRatePerHourCents(mode);
@@ -107,7 +136,7 @@ export function calculateReceiptPrice(
       baseCostCents,
       filterItems,
       filterCostCents: 0,
-      ...withDiscount(baseCostCents, discountPercent),
+      ...withDiscount(baseCostCents, presenterDiscountPercent, discountPercent),
     };
   }
 
@@ -210,7 +239,7 @@ export function calculateReceiptPrice(
     baseCostCents,
     filterItems,
     filterCostCents,
-    ...withDiscount(baseCostCents + filterCostCents, discountPercent),
+    ...withDiscount(baseCostCents + filterCostCents, presenterDiscountPercent, discountPercent),
   };
 }
 

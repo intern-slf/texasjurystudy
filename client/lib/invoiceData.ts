@@ -13,6 +13,7 @@ import {
 } from "@/lib/invoice";
 import type { PaymentLedgerRow } from "@/lib/paymentSchedule";
 import { depositMarkerCounts, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import { presenterDiscountFor } from "@/lib/presenterDiscountServer";
 
 /**
  * Keeps a case's invoice in public.invoices (20261023_invoices.sql) and reads
@@ -35,7 +36,7 @@ type CaseRow = InvoiceCase & {
 };
 
 const CASE_COLUMNS =
-  "id, title, filters, hours_requested, delivery_mode, admin_status, deleted_at, approved_at, payment_plan, user_id, requestee_id, " +
+  "id, title, filters, hours_requested, delivery_mode, admin_status, deleted_at, approved_at, payment_plan, firm_presents, user_id, requestee_id, " +
   "session_cases (start_time, end_time, sessions (session_date))";
 
 const INVOICE_COLUMNS =
@@ -88,6 +89,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
       email: (role?.email as string | null) ?? null,
     },
     discountPercent: discount?.percentOff ?? null,
+    presenterDiscountPercent: presenterDiscountFor(theCase),
   });
 
   let record = (stored as InvoiceRecord | null) ?? null;

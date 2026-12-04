@@ -18,6 +18,7 @@ import { onlinePaymentEnabled } from "@/lib/stripe";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import BackButton from "@/components/BackButton";
+import { presenterDiscountFor } from "@/lib/presenterDiscountServer";
 import CaseTimeSlotCard from "@/components/CaseTimeSlotCard";
 import { caseSessionTime, type CaseSessionRow } from "@/lib/case/caseSessionTime";
 import { formatCentralDate, formatCentralDateTime, formatSessionDate } from "@/lib/timezone";
@@ -63,6 +64,7 @@ export default async function RequesteeCaseDetailPage({
       scheduled_at, admin_scheduled_at, session_completion_timeframe, preferred_day,
       documentation_type, filters, created_at, parent_case_id, hours_requested,
       case_type, focus_group_type, county, participants_from_county, delivery_mode,
+      firm_presents,
       session_cases (start_time, end_time, sessions (session_date))
     `)
     .eq("id", caseId)
@@ -384,6 +386,7 @@ export default async function RequesteeCaseDetailPage({
                 hoursRequested={c.hours_requested}
                 deliveryMode={c.delivery_mode as string | null}
                 discountPercent={discountState?.discount?.percentOff ?? null}
+                presenterDiscountPercent={presenterDiscountFor(c)}
                 invoiceHref={hasInvoice ? `/invoice/${c.id}` : undefined}
               >
                 <CaseDiscountControl

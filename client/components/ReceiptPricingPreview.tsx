@@ -11,6 +11,7 @@ import {
 } from "@/lib/receipt-pricing";
 import { deliveryModeLabel, isOffline } from "@/lib/case/deliveryMode";
 import { discountLabel } from "@/lib/promoCode";
+import { presenterDiscountLabel } from "@/lib/presenterDiscount";
 
 export default function ReceiptPricingPreview({
   filters,
@@ -18,21 +19,30 @@ export default function ReceiptPricingPreview({
   /** Omitted means online — the historical behaviour and the column default. */
   deliveryMode,
   discountPercent,
+  presenterDiscountPercent,
   invoiceHref,
   children,
 }: {
   filters: CaseFilters | null | undefined;
   hoursRequested?: number | null;
   deliveryMode?: string | null;
-  /** The case's promo discount, a whole percentage off the total. Omitted, none. */
+  /** The case's promo discount, a whole percentage off what the presenter discount leaves. Omitted, none. */
   discountPercent?: number | null;
+  /** The presenter discount, a whole percentage off the subtotal first. Omitted, none. */
+  presenterDiscountPercent?: number | null;
   /** Where this receipt's invoice is, once the case has one. Omitted, no link. */
   invoiceHref?: string;
   /** Shown under the receipt, inside its box: the promo code controls. */
   children?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const breakdown = calculateReceiptPrice(filters, hoursRequested, deliveryMode, discountPercent);
+  const breakdown = calculateReceiptPrice(
+    filters,
+    hoursRequested,
+    deliveryMode,
+    discountPercent,
+    presenterDiscountPercent
+  );
   const offline = isOffline(breakdown.deliveryMode);
 
   return (
@@ -117,6 +127,14 @@ export default function ReceiptPricingPreview({
                   </td>
                 </tr>
               ))}
+              {breakdown.presenterDiscountPercent && (
+                <tr className={`border-b ${offline ? "border-green-100" : "border-blue-100"}`}>
+                  <td className="py-1.5 text-emerald-700">{presenterDiscountLabel()}</td>
+                  <td className="py-1.5 text-right text-emerald-700">
+                    {formatCents(-breakdown.presenterDiscountCents)}
+                  </td>
+                </tr>
+              )}
               {breakdown.discountPercent && (
                 <tr className={`border-b ${offline ? "border-green-100" : "border-blue-100"}`}>
                   <td className="py-1.5 text-emerald-700">{discountLabel(breakdown.discountPercent)}</td>

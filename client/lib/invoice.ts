@@ -13,6 +13,7 @@ import { OFFLINE_VENUE } from "@/lib/constants/offline-catchment";
 import type { CaseSessionTime } from "@/lib/case/caseSessionTime";
 import type { CaseFilters } from "@/lib/filter-utils";
 import { discountLabel } from "@/lib/promoCode";
+import { presenterDiscountLabel } from "@/lib/presenterDiscount";
 import {
   summarizePayments,
   type PaymentLedgerRow,
@@ -52,6 +53,8 @@ export type InvoiceCase = {
   approved_at: string | null;
   /** Missing on old test fixtures and rows before 20261203: the old one-payment flow. */
   payment_plan?: PaymentPlan;
+  /** The firm's own attorney presents the case; the discount it earns, when switched on. */
+  firm_presents?: boolean | null;
 };
 
 export type InvoiceLine = {
@@ -252,6 +255,7 @@ export function invoiceContent({
   sessionTime,
   firm,
   discountPercent = null,
+  presenterDiscountPercent = null,
 }: {
   theCase: InvoiceCase;
   slot: Pick<TimeSlot, "starts_at" | "ends_at"> | null;
@@ -259,12 +263,15 @@ export function invoiceContent({
   firm: { name: string | null; email: string | null };
   /** The case's promo discount (public.case_discounts), or null for none. */
   discountPercent?: number | null;
+  /** The presenter discount (lib/presenterDiscountServer.ts), or null for none. */
+  presenterDiscountPercent?: number | null;
 }): InvoiceContent {
   const breakdown = calculateReceiptPrice(
     theCase.filters,
     theCase.hours_requested,
     theCase.delivery_mode,
-    discountPercent
+    discountPercent,
+    presenterDiscountPercent
   );
   const offline = breakdown.deliveryMode === "offline";
 
@@ -293,6 +300,14 @@ export function invoiceContent({
       amountCents: item.costCents,
     })),
   ];
+  if (breakdown.presenterDiscountPercent) {
+    lines.push({
+      description: presenterDiscountLabel(),
+      details: [],
+      quantity: null,
+      amountCents: -breakdown.presenterDiscountCents,
+    });
+  }
   if (breakdown.discountPercent) {
     lines.push({
       description: discountLabel(breakdown.discountPercent),
