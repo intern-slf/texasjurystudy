@@ -10,7 +10,9 @@
 --                        on the focus-group day) or 'full' (the whole invoice
 --                        at approval). Existing cases were billed under the
 --                        old one-payment flow, so they're set to 'scheduled':
---                        the whole invoice on the focus-group day.
+--                        the whole invoice on the focus-group day. Firms may
+--                        only choose 'deposit' or 'full'; 'scheduled' is
+--                        staff-only, enforced by a trigger below.
 --
 --   invoice_payments.payment_type
 --                        deposit: the 30%; balance: what's left; full: the
@@ -105,6 +107,37 @@ BEGIN
   RETURN has_payment;
 END;
 $$;
+
+-- -----------------------------------------------------------------------------
+-- Only staff may put a case on the legacy 'scheduled' plan. A firm picking its
+-- payment plan may only choose 'deposit' or 'full'; without this, it could
+-- insert or update a case to 'scheduled' and skip the deposit. Existing
+-- 'scheduled' cases keep working: an unchanged value passes, so a firm can
+-- still edit other columns. After approval, protect_case_admin_fields locks
+-- the column anyway.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.protect_case_payment_plan()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  IF current_user NOT IN ('authenticated', 'anon') THEN RETURN NEW; END IF;
+  IF current_user = 'authenticated' THEN IF public.caller_is_admin() THEN RETURN NEW; END IF; END IF;
+  IF TG_OP = 'INSERT'
+     OR (TG_OP = 'UPDATE' AND NEW.payment_plan IS DISTINCT FROM OLD.payment_plan) THEN
+    IF NEW.payment_plan NOT IN ('deposit', 'full') THEN
+      RAISE EXCEPTION 'Only staff can set payment_plan to %.', NEW.payment_plan;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS cases_protect_payment_plan ON public.cases;
+CREATE TRIGGER cases_protect_payment_plan
+  BEFORE INSERT OR UPDATE ON public.cases
+  FOR EACH ROW EXECUTE FUNCTION public.protect_case_payment_plan();
 
 COMMIT;
 
