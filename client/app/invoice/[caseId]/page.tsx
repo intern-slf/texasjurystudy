@@ -144,29 +144,29 @@ export default async function InvoicePage({
     ? returnedFrom === "done"
       ? { tone: "success" as const, text: "Thank you — your payment was received." }
       : null
-    : returnedDeposit && returnedFrom === "done"
+    : inReview
       ? {
-          tone: "success" as const,
-          text: invoice.depositPaid
-            ? `Thank you — your 30% deposit was received. The remaining ${formatCents(invoice.remainingCents)} is due ${
-                invoice.dueAt ? `by ${formatDeadline(invoice.dueAt)}` : "on the day of your focus group"
-              }.`
-            : "Thank you — we've received your deposit. It will show here once it's recorded.",
+          tone: "info" as const,
+          text: `Thank you — we've received your payment and are checking it against this invoice before marking it paid. We'll be in touch; questions? Email ${SUPPORT_EMAIL}.`,
         }
-      : returnedBalance && returnedFrom === "done"
+      : processing
         ? {
-            tone: "success" as const,
-            text: "Thank you — we've received your balance payment. It will show here once it's recorded.",
+            tone: "info" as const,
+            text: "A bank payment for this invoice is on its way. Bank transfers usually take about 4 working days to clear; this invoice will show as paid once it does.",
           }
-        : inReview
+        : returnedDeposit && returnedFrom === "done"
           ? {
-              tone: "info" as const,
-              text: `Thank you — we've received your payment and are checking it against this invoice before marking it paid. We'll be in touch; questions? Email ${SUPPORT_EMAIL}.`,
+              tone: "success" as const,
+              text: invoice.depositPaid
+                ? `Thank you — your 30% deposit was received. The remaining ${formatCents(invoice.remainingCents)} is due ${
+                    invoice.dueAt ? `by ${formatDeadline(invoice.dueAt)}` : "on the day of your focus group"
+                  }.`
+                : "Thank you — we've received your deposit. It will show here once it's recorded.",
             }
-          : processing
+          : returnedBalance && returnedFrom === "done"
             ? {
-                tone: "info" as const,
-                text: "A bank payment for this invoice is on its way. Bank transfers usually take about 4 working days to clear; this invoice will show as paid once it does.",
+                tone: "success" as const,
+                text: "Thank you — we've received your balance payment. It will show here once it's recorded.",
               }
             : recording
               ? {

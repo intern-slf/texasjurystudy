@@ -194,7 +194,7 @@ export function canMoveTo(next: InvoicePaymentStatus): InvoicePaymentStatus[] {
 }
 
 /** Why money that arrived didn't mark the case paid, for an admin to sort out. */
-export type ReviewReason = "amount" | "already_paid" | "void" | "no_invoice";
+export type ReviewReason = "amount" | "already_paid" | "deposit_already_paid" | "void" | "no_invoice";
 
 /**
  * Whether money Stripe received (`chargedCents`, at `paidAt`) pays the
@@ -220,7 +220,7 @@ export function settleOutcome(
     if (chargedCents !== depositCentsFor(invoice.totalCents)) return "amount";
     // A second deposit (the first by check, or a page left open) is money an
     // admin has to sort out, not another deposit.
-    if (alreadyPaidCents >= depositCentsFor(invoice.totalCents)) return "already_paid";
+    if (alreadyPaidCents >= depositCentsFor(invoice.totalCents)) return "deposit_already_paid";
     return "deposit";
   }
   if (alreadyPaidCents + chargedCents !== invoice.totalCents) return "amount";

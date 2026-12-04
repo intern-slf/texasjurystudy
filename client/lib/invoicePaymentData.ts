@@ -342,6 +342,8 @@ function reviewText(reason: ReviewReason, paid: string, owed: string | null): st
       return `The firm paid ${paid}, but the invoice now says ${owed}: the case changed after they opened the payment page (a discount, hours or filters). Mark it paid if that's fine, or refund the payment in Stripe and ask them to pay again.`;
     case "already_paid":
       return `The invoice was already marked paid, so this may be a second payment. If so, refund it in Stripe.`;
+    case "deposit_already_paid":
+      return `The 30% deposit had already been received (online or by check), so this looks like a second deposit. Refund it in Stripe, or keep it toward the balance and let the firm know.`;
     case "void":
       return `The invoice is void, so nothing was owed. Refund the payment in Stripe.`;
     case "no_invoice":

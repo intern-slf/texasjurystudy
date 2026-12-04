@@ -389,11 +389,11 @@ describe("settleOutcome", () => {
 
   it("sends a second deposit for review once the deposit is already in", () => {
     // The first arrived online, so the webhook adds up its payment row...
-    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("already_paid");
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("deposit_already_paid");
     // ...or the webhook passes the invoice's own paid figure, which includes
     // a check deposit that has no payment row.
-    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("already_paid");
-    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 60000)).toBe("already_paid");
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("deposit_already_paid");
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 60000)).toBe("deposit_already_paid");
     // Less than the deposit means the first one hasn't arrived.
     expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 44999)).toBe("deposit");
   });
@@ -686,11 +686,11 @@ describe("applyCheckoutEvent", () => {
         amount_total: 45000,
         metadata: { case_id: CASE_ID, payment_type: "deposit" },
       })
-    ).toBe("review (already_paid)");
+    ).toBe("review (deposit_already_paid)");
     expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "review" });
     expect(db.rows("requestee_slot_bookings")[0]).toMatchObject({ deposit_paid_at: "2026-11-01T12:00:00.000Z" });
     const mail = (mocks.sendEmail.mock.calls[0] as unknown as [{ subject: string; html: string }])[0];
-    expect(mail.html).toContain("may be a second payment");
+    expect(mail.html).toContain("looks like a second deposit");
   });
 
   it("marks the case paid when the balance completes it, counting a check deposit", async () => {
