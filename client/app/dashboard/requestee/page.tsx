@@ -27,6 +27,7 @@ import { getBookingsForCases } from "@/lib/slotBookingData";
 import { paymentDueAt } from "@/lib/slotBooking";
 import { getInvoicePaymentsForCases, getPaymentsUnderway } from "@/lib/invoicePaymentData";
 import { getInvoiceTotalsForCases } from "@/lib/invoiceData";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 import { depositCentsFor, type PaymentPlan } from "@/lib/paymentSchedule";
 import { onlinePaymentEnabled } from "@/lib/stripe";
 import CasePaymentPrompt, { CasePaymentBadge, type CasePayment } from "@/components/CasePaymentPrompt";
@@ -198,7 +199,7 @@ export default async function RequesteeDashboard({
     for (const [bookedCaseId, booking] of bookings) {
       if (booking.slot) heldSlotByCase.set(bookedCaseId, booking.slot);
       if (booking.paid_at) paidCaseIds.add(bookedCaseId);
-      if (booking.deposit_paid_at) depositPaidCaseIds.add(bookedCaseId);
+      if (depositMarkerCounts(booking)) depositPaidCaseIds.add(bookedCaseId);
     }
   } catch (err) {
     console.error("[requestee dashboard] bookings failed:", err);

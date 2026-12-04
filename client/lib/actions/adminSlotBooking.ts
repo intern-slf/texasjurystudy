@@ -9,6 +9,7 @@ import { firmLabel, formatDeadline, isSlotFullError, paymentDueAt } from "@/lib/
 import { getBookingsForCases } from "@/lib/slotBookingData";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
 import { closeOpenPayments, closeOpenPaymentsQuietly } from "@/lib/invoicePaymentData";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 import {
   sendSlotHeldEmail,
   sendSlotMovedEmail,
@@ -214,7 +215,7 @@ export async function markDepositPaid(caseId: string): Promise<Result> {
 
   const { data, error } = await supabase
     .from("requestee_slot_bookings")
-    .update({ deposit_paid_at: now, deposit_paid_by: adminId, updated_at: now })
+    .update({ deposit_paid_at: now, deposit_paid_by: adminId, deposit_livemode: null, updated_at: now })
     .eq("case_id", caseId)
     .is("deposit_paid_at", null)
     .is("paid_at", null)
@@ -236,7 +237,7 @@ export async function markDepositPaid(caseId: string): Promise<Result> {
   // case never books: record it on a new slot-less row.
   const insert = await supabase
     .from("requestee_slot_bookings")
-    .insert({ case_id: caseId, deposit_paid_at: now, deposit_paid_by: adminId, updated_at: now })
+    .insert({ case_id: caseId, deposit_paid_at: now, deposit_paid_by: adminId, deposit_livemode: null, updated_at: now })
     .select("case_id");
   if (!insert.error && insert.data?.length) {
     revalidateBooking(caseId);
@@ -246,7 +247,7 @@ export async function markDepositPaid(caseId: string): Promise<Result> {
   if (insert.error?.code === "23505") {
     const { data: retried, error: retryError } = await supabase
       .from("requestee_slot_bookings")
-      .update({ deposit_paid_at: now, deposit_paid_by: adminId, updated_at: now })
+      .update({ deposit_paid_at: now, deposit_paid_by: adminId, deposit_livemode: null, updated_at: now })
       .eq("case_id", caseId)
       .is("deposit_paid_at", null)
       .is("paid_at", null)
@@ -273,7 +274,7 @@ export async function markDepositUnpaid(caseId: string): Promise<Result> {
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("requestee_slot_bookings")
-    .update({ deposit_paid_at: null, deposit_paid_by: null, updated_at: new Date().toISOString() })
+    .update({ deposit_paid_at: null, deposit_paid_by: null, deposit_livemode: null, updated_at: new Date().toISOString() })
     .eq("case_id", caseId)
     .not("deposit_paid_at", "is", null)
     // Only a check deposit has a staff member who recorded it; an online
@@ -497,7 +498,7 @@ export async function assignSlot(caseId: string, slotId: string): Promise<Result
         paid,
         paymentPlan: theCase.payment_plan === "deposit" ? "deposit" : theCase.payment_plan === "full" ? "full" : "scheduled",
         approved: theCase.admin_status === "approved" || theCase.admin_status === "submitted",
-        depositPaid: !!existing?.deposit_paid_at,
+        depositPaid: depositMarkerCounts(existing),
         hoursRequested: theCase.hours_requested,
       }),
     {

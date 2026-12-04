@@ -72,6 +72,8 @@ ALTER TABLE public.cases
 
 ALTER TABLE public.requestee_slot_bookings ADD COLUMN IF NOT EXISTS deposit_paid_at timestamptz;
 ALTER TABLE public.requestee_slot_bookings ADD COLUMN IF NOT EXISTS deposit_paid_by uuid REFERENCES auth.users(id) ON DELETE SET NULL;
+-- Null for a check deposit, which is real money in every Stripe mode; the Stripe mode for an online one.
+ALTER TABLE public.requestee_slot_bookings ADD COLUMN IF NOT EXISTS deposit_livemode boolean;
 
 ALTER TABLE public.requestee_slot_bookings
   DROP CONSTRAINT IF EXISTS requestee_slot_bookings_deposit_paid_by_needs_paid_at;

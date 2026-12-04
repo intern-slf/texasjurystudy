@@ -190,11 +190,15 @@ export async function markCasePaidOnline(caseId: string, paidAt: string): Promis
  * touch paid_at: the invoice stays unpaid until the balance arrives. It does
  * leave a marker on the booking so admin and calendar views can show it.
  */
-export async function markCaseDepositPaidOnline(caseId: string, paidAt: string): Promise<void> {
+export async function markCaseDepositPaidOnline(
+  caseId: string,
+  paidAt: string,
+  livemode: boolean
+): Promise<void> {
   const update = () =>
     supabaseAdmin
       .from("requestee_slot_bookings")
-      .update({ deposit_paid_at: paidAt, deposit_paid_by: null, updated_at: paidAt })
+      .update({ deposit_paid_at: paidAt, deposit_paid_by: null, deposit_livemode: livemode, updated_at: paidAt })
       .eq("case_id", caseId)
       .is("deposit_paid_at", null)
       .select("case_id");
@@ -213,7 +217,7 @@ export async function markCaseDepositPaidOnline(caseId: string, paidAt: string):
 
   const insert = await supabaseAdmin
     .from("requestee_slot_bookings")
-    .insert({ case_id: caseId, deposit_paid_at: paidAt, updated_at: paidAt });
+    .insert({ case_id: caseId, deposit_paid_at: paidAt, deposit_livemode: livemode, updated_at: paidAt });
   if (!insert.error) return;
   if (insert.error.code === "23505") {
     const retry = await update();
@@ -348,7 +352,7 @@ export async function applyCheckoutEvent(event: Stripe.Event): Promise<string> {
     // The case first: if this fails, the row stays unpaid and Stripe's retry
     // does both. A deposit leaves paid_at null and records the deposit marker.
     if (verdict === "pay") await markCasePaidOnline(caseId, paidAt);
-    else await markCaseDepositPaidOnline(caseId, paidAt);
+    else await markCaseDepositPaidOnline(caseId, paidAt, event.livemode);
     const moved = await moveInvoicePayment(session.id, "succeeded", { ...settled, succeeded_at: paidAt });
     if (moved) await notifyAdminQuietly(moved, verdict === "deposit" ? "deposit" : "paid", invoice);
     await closeOpenPaymentsQuietly(caseId, session.id);

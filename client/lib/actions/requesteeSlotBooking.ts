@@ -19,6 +19,7 @@ import { bookedMinutesBySlot, getBookingsForCases, getOpenSlots, slotsClosedToFi
 import { formatMinutes } from "@/lib/case/paidTime";
 import { sendSlotHeldEmail, sendSlotTeamNotice } from "@/lib/slotBookingEmails";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 
 // A law firm's own booking actions. Every export starts with requireRequestee():
 // as server actions they can be called by anyone signed in, with any arguments.
@@ -220,7 +221,7 @@ export async function chooseTimeSlot(
         paid,
         paymentPlan: theCase.payment_plan === "deposit" ? "deposit" : theCase.payment_plan === "full" ? "full" : "scheduled",
         approved: theCase.admin_status === "approved" || theCase.admin_status === "submitted",
-        depositPaid: !!existing?.deposit_paid_at,
+        depositPaid: depositMarkerCounts(existing),
         hoursRequested: theCase.hours_requested,
       });
     } catch (err) {

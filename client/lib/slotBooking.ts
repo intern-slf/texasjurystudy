@@ -39,6 +39,8 @@ export type SlotBookingRow = {
   deposit_paid_at?: string | null;
   /** Who recorded it; null when the deposit came online through Stripe. */
   deposit_paid_by?: string | null;
+  /** Null for a check deposit; the Stripe mode an online one was paid in. */
+  deposit_livemode?: boolean | null;
 };
 
 /** open: nobody holds it. overdue: held, unpaid, and the end of its day has gone by. */

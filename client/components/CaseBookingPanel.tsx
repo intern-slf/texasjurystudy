@@ -9,6 +9,7 @@ import {
 } from "@/lib/slotBookingData";
 import { describeSlot, type TimeSlot } from "@/lib/requesteeTimeSlots";
 import { slotFitsHours } from "@/lib/slotBooking";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 import BookingSummary from "@/components/BookingSummary";
 import BookingAdminControls from "@/components/BookingAdminControls";
 import AssignSlotControl from "@/components/AssignSlotControl";
@@ -99,7 +100,7 @@ export default async function CaseBookingPanel({ caseId }: { caseId: string }) {
     !slot && approved && !rejectedOrArchived && theCase.payment_plan === "deposit" ? (
       <DepositAdminControls
         caseId={caseId}
-        depositPaid={!!record?.deposit_paid_at}
+        depositPaid={depositMarkerCounts(record)}
         depositPaidBy={record?.deposit_paid_by ?? null}
         paid={!!record?.paid_at}
       />

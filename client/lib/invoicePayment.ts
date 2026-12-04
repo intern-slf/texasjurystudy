@@ -57,6 +57,18 @@ export function sameModeRows<T extends Pick<InvoicePaymentRow, "livemode">>(rows
   return rows.filter((p) => p.livemode === livemode);
 }
 
+/**
+ * Whether a booking's deposit marker counts in this deployment's Stripe mode.
+ * A check deposit (livemode null) is real money in every mode; an online one
+ * only counts in the mode it was paid in, so a test card on a preview sharing
+ * the database never counts as a live deposit.
+ */
+export function depositMarkerCounts(
+  b: { deposit_paid_at?: string | null; deposit_livemode?: boolean | null } | null | undefined
+): boolean {
+  return !!b?.deposit_paid_at && (b.deposit_livemode == null || b.deposit_livemode === stripeKeyIsLive());
+}
+
 /** What a payment was made with: the three method_ columns. */
 export type PaymentMethodInfo = Pick<InvoicePaymentRow, "method_type" | "method_brand" | "method_last4">;
 

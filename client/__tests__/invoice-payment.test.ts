@@ -638,6 +638,7 @@ describe("applyCheckoutEvent", () => {
     expect(db.rows("requestee_slot_bookings")[0]).toMatchObject({
       deposit_paid_at: "2026-11-19T12:00:00.000Z",
       deposit_paid_by: null,
+      deposit_livemode: false,
       paid_at: null,
     });
     expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "succeeded", amount_cents: 45000 });
@@ -658,7 +659,7 @@ describe("applyCheckoutEvent", () => {
       })
     ).toBe("deposit paid");
     expect(db.rows("requestee_slot_bookings")).toMatchObject([
-      { case_id: CASE_ID, deposit_paid_at: "2026-11-19T12:00:00.000Z" },
+      { case_id: CASE_ID, deposit_paid_at: "2026-11-19T12:00:00.000Z", deposit_livemode: false },
     ]);
     expect(db.rows("requestee_slot_bookings")[0].paid_at ?? null).toBeNull();
   });

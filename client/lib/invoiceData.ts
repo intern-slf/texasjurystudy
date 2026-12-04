@@ -12,7 +12,7 @@ import {
   type InvoiceView,
 } from "@/lib/invoice";
 import type { PaymentLedgerRow } from "@/lib/paymentSchedule";
-import { sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import { depositMarkerCounts, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 
 /**
  * Keeps a case's invoice in public.invoices (20261023_invoices.sql) and reads
@@ -99,7 +99,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   );
   // A sandbox payment never freezes a live invoice, nor a live one a sandbox's.
   const paymentMade =
-    !!booking?.deposit_paid_at || payments.some((p) => p.status === "succeeded");
+    depositMarkerCounts(booking) || payments.some((p) => p.status === "succeeded");
   const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
 
   switch (planInvoice({ record, content, theCase, booking, paymentMade })) {

@@ -18,7 +18,7 @@ import {
   type PaymentLedgerRow,
   type PaymentPlan,
 } from "@/lib/paymentSchedule";
-import { sameModeRows } from "@/lib/invoicePayment";
+import { depositMarkerCounts, sameModeRows } from "@/lib/invoicePayment";
 
 /**
  * The invoice a law firm gets for a case (app/invoice/[caseId]), kept in
@@ -118,6 +118,8 @@ export type InvoiceView = {
 type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
   /** A deposit paid by check, recorded by an admin. */
   deposit_paid_at?: string | null;
+  /** Null for a check deposit; the Stripe mode for an online one. */
+  deposit_livemode?: boolean | null;
 };
 
 const DATE_WITH_YEAR: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
@@ -395,7 +397,7 @@ export function invoiceView({
   const due = !paidAt && !record.voided_at ? paymentDueAt({ slot, sessionDate: sessionTime?.sessionDate }) : null;
   // Only rows from this deployment's Stripe mode count: a sandbox payment
   // never pays a live invoice, nor a live one a sandbox's.
-  const summary = summarizePayments(record.total_cents, sameModeRows(payments), !!booking?.deposit_paid_at);
+  const summary = summarizePayments(record.total_cents, sameModeRows(payments), depositMarkerCounts(booking));
 
   let status: InvoiceStatus;
   if (paidAt) status = "paid";

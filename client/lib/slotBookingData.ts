@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { bookingState, firmLabel, paymentDueAt, slotFitsHours, slotMinutes } from "@/lib/slotBooking";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 import type { BookingView, SlotBookingRow } from "@/lib/slotBooking";
 import { billableHours } from "@/lib/receipt-pricing";
 import { paidMinutes } from "@/lib/case/paidTime";
@@ -34,7 +35,8 @@ export type BookingDetail = SlotBookingRow & {
 type CaseRow = Omit<BookedCase, "owner_id"> & { user_id: string; requestee_id: string | null };
 
 const CASE_COLUMNS = "id, title, admin_status, status, deleted_at, hours_requested, delivery_mode, payment_plan, user_id, requestee_id";
-const BOOKING_COLUMNS = "case_id, slot_id, booked_by, held_since, paid_at, deposit_paid_at, deposit_paid_by";
+const BOOKING_COLUMNS =
+  "case_id, slot_id, booked_by, held_since, paid_at, deposit_paid_at, deposit_paid_by, deposit_livemode";
 
 async function withCasesAndFirms(rows: SlotBookingRow[]): Promise<BookingDetail[]> {
   if (!rows.length) return [];
@@ -198,7 +200,7 @@ export function toBookingView(detail: BookingDetail, slot: TimeSlot, nowMs: numb
       detail.case.payment_plan === "deposit" || detail.case.payment_plan === "full"
         ? detail.case.payment_plan
         : "scheduled",
-    depositPaid: !!detail.deposit_paid_at,
+    depositPaid: depositMarkerCounts(detail),
     depositPaidBy: detail.deposit_paid_by ?? null,
   };
 }
