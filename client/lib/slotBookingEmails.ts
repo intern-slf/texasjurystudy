@@ -86,6 +86,8 @@ export async function sendSlotHeldEmail(args: {
 }): Promise<void> {
   const hours = formatMinutes(paidMinutes(args.hoursRequested));
   const installment = args.paymentPlan === "deposit";
+  const fullPlan = args.paymentPlan === "full" && !args.paid;
+  const fullPlanDue = fullPlan && args.approved !== false;
   const depositDue = installment && !args.paid && !args.depositPaid;
   const dueNow = depositDue && args.approved !== false;
   const html = emailWrapper(`
@@ -100,17 +102,29 @@ export async function sendSlotHeldEmail(args: {
         "Payment",
         args.paid
           ? "Received, thank you"
-          : dueNow
-            ? "30% deposit due now; balance due this day"
-            : depositDue
-              ? `30% deposit due once approved; balance due ${formatDeadline(args.dueAt)}`
-              : `Due ${formatDeadline(args.dueAt)}`,
+          : fullPlan
+            ? fullPlanDue
+              ? "Due now"
+              : "Due once your case is approved"
+            : dueNow
+              ? "30% deposit due now; balance due this day"
+              : depositDue
+                ? `30% deposit due once approved; balance due ${formatDeadline(args.dueAt)}`
+                : `Due ${formatDeadline(args.dueAt)}`,
       ],
     ])}
     ${
       args.paid
         ? ""
-        : dueNow
+        : fullPlan
+          ? fullPlanDue
+            ? notice(
+                "Your invoice is due now that your case is approved. You can view and pay it from your case page."
+              )
+            : notice(
+                "Once your case is approved, your invoice is due. You can view and pay it from your case page."
+              )
+          : dueNow
           ? notice(
               `Your <strong>30% deposit</strong> is due now that your case is approved. The remaining 70% is due by <strong>${escHtml(formatDeadline(args.dueAt))}</strong>, the end of your focus group's day. You can pay both from your invoice.`
             )

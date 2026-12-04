@@ -164,6 +164,40 @@ describe("payment schedule emails", () => {
     expect(body).not.toContain("30% deposit due now");
   });
 
+  it("says a pay-in-full invoice is due now once the case is approved", async () => {
+    await sendSlotHeldEmail({
+      to: "jane@firm.com",
+      caseId: "3f9a12bc-1d2e-4f50-8a6b-7c8d9e0f1a2b",
+      caseTitle: "Smith v. Jones",
+      slot,
+      dueAt,
+      paymentPlan: "full",
+      approved: true,
+      hoursRequested: 2,
+    });
+    const body = html();
+    expect(body).toContain("Due now");
+    expect(body).toContain("Your invoice is due now that your case is approved.");
+    expect(body).not.toContain("end of your focus group's day");
+  });
+
+  it("says a pay-in-full invoice is due once the case is approved", async () => {
+    await sendSlotHeldEmail({
+      to: "jane@firm.com",
+      caseId: "3f9a12bc-1d2e-4f50-8a6b-7c8d9e0f1a2b",
+      caseTitle: "Smith v. Jones",
+      slot,
+      dueAt,
+      paymentPlan: "full",
+      approved: false,
+      hoursRequested: 2,
+    });
+    const body = html();
+    expect(body).toContain("Due once your case is approved");
+    expect(body).toContain("Once your case is approved, your invoice is due.");
+    expect(body).not.toContain("end of your focus group's day");
+  });
+
   it("keeps the one-payment wording for legacy and pay-in-full cases", async () => {
     await sendSlotHeldEmail({
       to: "jane@firm.com",
