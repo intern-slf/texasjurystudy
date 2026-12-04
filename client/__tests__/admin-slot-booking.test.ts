@@ -142,6 +142,8 @@ describe("only an admin can use them", () => {
   const calls: Array<[string, (a: Actions) => Promise<unknown>]> = [
     ["markBookingPaid", (a) => a.markBookingPaid(CASE)],
     ["markBookingUnpaid", (a) => a.markBookingUnpaid(CASE)],
+    ["markDepositPaid", (a) => a.markDepositPaid(CASE)],
+    ["markDepositUnpaid", (a) => a.markDepositUnpaid(CASE)],
     ["cancelBooking", (a) => a.cancelBooking(CASE, SLOT_A, "other")],
     ["moveBooking", (a) => a.moveBooking(CASE, SLOT_A, SLOT_B)],
     ["assignSlot", (a) => a.assignSlot(REJECTED_CASE, SLOT_B)],
@@ -176,6 +178,55 @@ describe("payment", () => {
     seed({ held_since: HELD_RECENTLY, paid_at: NOW, paid_by: ADMIN });
     await expect(actions.markBookingUnpaid(CASE)).resolves.toEqual({ ok: true });
     expect(bookingOf(CASE)).toMatchObject({ paid_at: null, paid_by: null });
+  });
+
+  it("records a deposit paid by check on the booking", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    await expect(actions.markDepositPaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW, deposit_paid_by: ADMIN, paid_at: null });
+    // Only once: the second call finds nothing left to mark.
+    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({ ok: false });
+  });
+
+  it("undoes a check deposit recorded by mistake", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed({ held_since: HELD_RECENTLY, deposit_paid_at: NOW, deposit_paid_by: ADMIN });
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: null, deposit_paid_by: null });
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toMatchObject({ ok: false });
+  });
+
+  it("won't record a deposit for a pay-in-full or legacy case", async () => {
+    for (const plan of ["full", "scheduled"]) {
+      db.rows("cases").find((c) => c.id === CASE)!.payment_plan = plan;
+      await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({ ok: false });
+    }
+    expect(db.writes).toEqual([]);
+  });
+
+  it("won't record a deposit before the case has a booking", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed(null);
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no booking"),
+    });
+  });
+
+  it("won't undo a deposit once the case is fully paid", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed({ held_since: HELD_RECENTLY, paid_at: NOW, deposit_paid_at: NOW, deposit_paid_by: ADMIN });
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toMatchObject({ ok: false });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW });
+  });
+
+  it("doesn't clear a deposit that came online, which has no staff member who recorded it", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed({ held_since: HELD_RECENTLY, deposit_paid_at: NOW, deposit_paid_by: null });
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toMatchObject({ ok: false });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW, deposit_paid_by: null });
   });
 });
 

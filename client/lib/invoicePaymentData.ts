@@ -13,6 +13,7 @@ import {
   settleOutcome,
   type InvoicePaymentRow,
   type InvoicePaymentStatus,
+  type PaymentKind,
   type PaymentMethodInfo,
   type ReviewReason,
 } from "@/lib/invoicePayment";
@@ -25,7 +26,7 @@ import {
  */
 
 const PAYMENT_COLUMNS =
-  "id, case_id, invoice_id, stripe_checkout_session_id, stripe_payment_intent_id, amount_cents, livemode, status, created_at, succeeded_at, method_type, method_brand, method_last4";
+  "id, case_id, invoice_id, stripe_checkout_session_id, stripe_payment_intent_id, amount_cents, payment_type, livemode, status, created_at, succeeded_at, method_type, method_brand, method_last4";
 
 const appUrl = () => (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/$/, "");
 
@@ -38,6 +39,30 @@ export async function getInvoicePayments(caseId: string): Promise<InvoicePayment
     .order("created_at", { ascending: false });
   if (error) throw new Error(`Couldn't read the case's payments: ${error.message}`);
   return (data ?? []) as InvoicePaymentRow[];
+}
+
+/**
+ * For the firm's dashboard: every payment row of these cases, so it can tell a
+ * deposit paid from a balance due. Throws when the read fails.
+ */
+export async function getInvoicePaymentsForCases(
+  caseIds: string[]
+): Promise<Map<string, Pick<InvoicePaymentRow, "status" | "payment_type">[]>> {
+  const byCase = new Map<string, Pick<InvoicePaymentRow, "status" | "payment_type">[]>();
+  if (!caseIds.length) return byCase;
+  const { data, error } = await supabaseAdmin
+    .from("invoice_payments")
+    .select("case_id, status, payment_type")
+    .in("case_id", caseIds);
+  if (error) throw new Error(`Couldn't read the cases' payments: ${error.message}`);
+  for (const row of (data ?? []) as {
+    case_id: string;
+    status: InvoicePaymentRow["status"];
+    payment_type: InvoicePaymentRow["payment_type"];
+  }[]) {
+    byCase.set(row.case_id, [...(byCase.get(row.case_id) ?? []), row]);
+  }
+  return byCase;
 }
 
 /**
@@ -156,6 +181,44 @@ export async function markCasePaidOnline(caseId: string, paidAt: string): Promis
 }
 
 /**
+ * Records a deposit paid online. Unlike a full/balance payment, it does not
+ * touch paid_at: the invoice stays unpaid until the balance arrives. It does
+ * leave a marker on the booking so admin and calendar views can show it.
+ */
+export async function markCaseDepositPaidOnline(caseId: string, paidAt: string): Promise<void> {
+  const update = () =>
+    supabaseAdmin
+      .from("requestee_slot_bookings")
+      .update({ deposit_paid_at: paidAt, deposit_paid_by: null, updated_at: paidAt })
+      .eq("case_id", caseId)
+      .is("deposit_paid_at", null)
+      .select("case_id");
+
+  const first = await update();
+  if (first.error) throw new Error(`Couldn't record the deposit: ${first.error.message}`);
+  if (first.data?.length) return;
+
+  const { data: existing, error: readError } = await supabaseAdmin
+    .from("requestee_slot_bookings")
+    .select("case_id")
+    .eq("case_id", caseId)
+    .maybeSingle();
+  if (readError) throw new Error(`Couldn't read the booking: ${readError.message}`);
+  if (existing) return; // already recorded
+
+  const insert = await supabaseAdmin
+    .from("requestee_slot_bookings")
+    .insert({ case_id: caseId, deposit_paid_at: paidAt, updated_at: paidAt });
+  if (!insert.error) return;
+  if (insert.error.code === "23505") {
+    const retry = await update();
+    if (retry.error) throw new Error(`Couldn't record the deposit: ${retry.error.message}`);
+    return;
+  }
+  throw new Error(`Couldn't record the deposit: ${insert.error.message}`);
+}
+
+/**
  * Expires the case's open Checkout sessions (all but `keep`), so a payment
  * page left open in another tab can't be paid once the case is paid or its
  * amount is about to change. Returns `in_flight` when money is already on its
@@ -235,12 +298,21 @@ export async function applyCheckoutEvent(event: Stripe.Event): Promise<string> {
     const paidAt = new Date(event.created * 1000).toISOString();
     const charged = session.amount_total ?? payment.amount_cents;
     const settled = { stripe_payment_intent_id: paymentIntentId, amount_cents: charged, ...method };
+    const kind: PaymentKind = payment.payment_type ?? "full";
 
     // The invoice as it stands now: the case may have changed since Checkout opened.
     const invoice = payment.case_id ? ((await syncInvoice(payment.case_id))?.invoice ?? null) : null;
-    const verdict = settleOutcome(invoice, charged, paidAt);
+    const alreadyPaidCents = payment.case_id
+      ? (await getInvoicePayments(payment.case_id))
+          .filter((p) => p.status === "succeeded" && p.id !== payment.id)
+          .reduce((sum, p) => sum + p.amount_cents, 0)
+      : 0;
+    // The invoice's own figure also includes a deposit an admin recorded as
+    // paid by check, which has no payment row to add up.
+    const paidBefore = Math.max(alreadyPaidCents, invoice?.paidCents ?? 0);
+    const verdict = settleOutcome(invoice, charged, paidAt, kind, paidBefore);
 
-    if (verdict !== "pay") {
+    if (verdict !== "pay" && verdict !== "deposit") {
       const moved = await moveInvoicePayment(session.id, "review", settled);
       if (moved) await notifyAdminQuietly(moved, verdict, invoice);
       if (payment.case_id) await closeOpenPaymentsQuietly(payment.case_id, session.id);
@@ -248,12 +320,14 @@ export async function applyCheckoutEvent(event: Stripe.Event): Promise<string> {
     }
 
     const caseId = payment.case_id!;
-    // The case first: if this fails, the row stays unpaid and Stripe's retry does both.
-    await markCasePaidOnline(caseId, paidAt);
+    // The case first: if this fails, the row stays unpaid and Stripe's retry
+    // does both. A deposit leaves paid_at null and records the deposit marker.
+    if (verdict === "pay") await markCasePaidOnline(caseId, paidAt);
+    else await markCaseDepositPaidOnline(caseId, paidAt);
     const moved = await moveInvoicePayment(session.id, "succeeded", { ...settled, succeeded_at: paidAt });
-    if (moved) await notifyAdminQuietly(moved, "paid", invoice);
+    if (moved) await notifyAdminQuietly(moved, verdict === "deposit" ? "deposit" : "paid", invoice);
     await closeOpenPaymentsQuietly(caseId, session.id);
-    return moved ? "paid" : "already paid";
+    return moved ? (verdict === "deposit" ? "deposit paid" : "paid") : "already paid";
   }
 
   const moved = await moveInvoicePayment(session.id, outcome, { stripe_payment_intent_id: paymentIntentId, ...method });
@@ -282,7 +356,7 @@ function reviewText(reason: ReviewReason, paid: string, owed: string | null): st
  */
 async function notifyAdminQuietly(
   payment: InvoicePaymentRow,
-  kind: "paid" | "failed" | ReviewReason,
+  kind: "paid" | "deposit" | "failed" | ReviewReason,
   invoice: InvoiceView | null
 ): Promise<void> {
   try {
@@ -299,11 +373,13 @@ async function notifyAdminQuietly(
       : "";
 
     const [subject, heading, text] =
-      kind === "paid"
+      kind === "paid" || kind === "deposit"
         ? [
-            `Paid online: ${amount} for ${title}`,
-            "Invoice paid online",
-            `Stripe received <strong>${amount}</strong> for <strong>${escHtml(title)}</strong>. The case is now marked paid.`,
+            kind === "deposit" ? `Deposit paid: ${amount} for ${title}` : `Paid online: ${amount} for ${title}`,
+            kind === "deposit" ? "Deposit paid online" : "Invoice paid online",
+            kind === "deposit"
+              ? `Stripe received a <strong>${amount}</strong> deposit for <strong>${escHtml(title)}</strong>. The remaining balance is due on the day of the focus group.`
+              : `Stripe received <strong>${amount}</strong> for <strong>${escHtml(title)}</strong>. The case is now marked paid.`,
           ]
         : kind === "failed"
           ? [

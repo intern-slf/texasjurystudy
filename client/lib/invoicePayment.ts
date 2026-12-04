@@ -1,4 +1,20 @@
 import type { InvoiceView } from "@/lib/invoice";
+import {
+  balanceCentsFor,
+  depositCentsFor,
+  paymentAmountFor,
+  summarizePayments,
+  type PaymentKind,
+  type PaymentSummary,
+} from "@/lib/paymentSchedule";
+
+export type { PaymentKind } from "@/lib/paymentSchedule";
+
+export const PAYMENT_KIND_LABEL: Record<PaymentKind, string> = {
+  deposit: "30% deposit",
+  balance: "Balance",
+  full: "Paid in full",
+};
 
 /**
  * Paying an invoice online with Stripe Checkout: the rules, with no I/O.
@@ -17,6 +33,8 @@ export type InvoicePaymentRow = {
   stripe_checkout_session_id: string;
   stripe_payment_intent_id: string | null;
   amount_cents: number;
+  /** Which part of the invoice this Checkout payment is for (20261203). */
+  payment_type: PaymentKind;
   /** Made with a live key; a test (sandbox) payment never counts as a live one (20261121). */
   livemode: boolean;
   status: InvoicePaymentStatus;
@@ -47,17 +65,88 @@ export const CHECKOUT_INTEGRATION_ID = "tjs_invoice_pay_kqwhrzvm";
  * for it is already on its way. Returns why not, for the page.
  */
 export function onlinePaymentBlock(
-  invoice: Pick<InvoiceView, "status" | "totalCents" | "dueAt">,
-  payments: Pick<InvoicePaymentRow, "status">[]
-): "paid" | "void" | "review" | "processing" | "not_scheduled" | "too_small" | null {
-  if (invoice.status === "paid" || payments.some((p) => p.status === "succeeded")) return "paid";
+  invoice: Pick<InvoiceView, "status" | "totalCents" | "dueAt"> & {
+    approved?: boolean;
+    paymentPlan?: "deposit" | "full" | "scheduled";
+    /** A check deposit, which has no payment row to find below. */
+    depositPaid?: boolean;
+    /** Succeeded money so far, for a check deposit the rows don't show. */
+    paidCents?: number;
+  },
+  payments: (Pick<InvoicePaymentRow, "status"> & Partial<Pick<InvoicePaymentRow, "amount_cents" | "payment_type">>)[],
+  kind: PaymentKind = "full"
+): "paid" | "void" | "review" | "processing" | "not_scheduled" | "too_small" | "not_due" | null {
+  if (
+    invoice.status === "paid" ||
+    payments.some((p) => p.status === "succeeded" && (p.payment_type ?? "full") === "full")
+  ) {
+    return "paid";
+  }
   if (invoice.status === "void") return "void";
   if (payments.some((p) => p.status === "review")) return "review";
   if (payments.some((p) => p.status === "processing")) return "processing";
-  if (!invoice.dueAt) return "not_scheduled";
-  if (invoice.totalCents < STRIPE_MIN_CHARGE_CENTS) return "too_small";
+
+  const plan = invoice.paymentPlan;
+  const approved = invoice.approved ?? true;
+  const summary = summarizePayments(
+    invoice.totalCents,
+    payments.map((p) => ({
+      amount_cents: p.amount_cents ?? 0,
+      status: p.status,
+      payment_type: p.payment_type ?? "full",
+    })),
+    // The invoice's own flag also covers a check deposit, which has no row.
+    !!invoice.depositPaid
+  );
+  // The invoice's own figure also includes a check deposit, which has no
+  // payment row; never double-count the online rows in it.
+  const paidCents = Math.max(summary.paidCents, invoice.paidCents ?? 0);
+  const depositPaid = !!invoice.depositPaid || summary.depositPaid || paidCents >= summary.depositCents;
+
+  // The deposit is a 30/70-plan installment. The balance only exists once the
+  // deposit has been received; legacy one-payment invoices never have one.
+  if (kind === "deposit") {
+    if (plan && plan !== "deposit") return "not_due";
+    if (!approved) return "not_due";
+    if (depositPaid) return "paid";
+  }
+  if (kind === "balance") {
+    if (plan && plan !== "deposit") return "not_due";
+    if (!invoice.dueAt) return "not_scheduled";
+    if (plan === "deposit" && !depositPaid) return "not_due";
+    if (summary.fullyPaid) return "paid";
+  }
+  if (kind === "full") {
+    // Paying up front (the full plan, or the "pay in full instead" option on
+    // the 30/70 plan) is due once the case is approved. Legacy "scheduled"
+    // invoices keep their old rule: the focus-group day.
+    if (plan === "scheduled" && !invoice.dueAt) return "not_scheduled";
+    if (plan !== "scheduled" && !approved) return "not_due";
+  }
+
+  const amount = paymentAmountFor(kind, invoice.totalCents, paidCents);
+  if (amount < STRIPE_MIN_CHARGE_CENTS) return "too_small";
   return null;
 }
+
+/** The amount a new Checkout session should charge for this invoice and kind. */
+export function amountToPay(
+  invoice: Pick<InvoiceView, "totalCents">,
+  payments: (Pick<InvoicePaymentRow, "status"> & Partial<Pick<InvoicePaymentRow, "amount_cents">>)[],
+  kind: PaymentKind
+): number {
+  const paidCents = payments
+    .filter((p) => p.status === "succeeded")
+    .reduce((sum, p) => sum + (p.amount_cents ?? 0), 0);
+  return paymentAmountFor(kind, invoice.totalCents, paidCents);
+}
+
+/** The two installment amounts shown on the invoice. */
+export function installmentAmounts(totalCents: number): { depositCents: number; balanceCents: number } {
+  return { depositCents: depositCentsFor(totalCents), balanceCents: balanceCentsFor(totalCents) };
+}
+
+export type { PaymentSummary };
 
 /**
  * What a Checkout webhook event means for our row. Only `paid` marks the case
@@ -118,14 +207,19 @@ export type ReviewReason = "amount" | "already_paid" | "void" | "no_invoice";
 export function settleOutcome(
   invoice: Pick<InvoiceView, "status" | "totalCents" | "paidAt"> | null,
   chargedCents: number,
-  paidAt: string
-): "pay" | ReviewReason {
+  paidAt: string,
+  kind: PaymentKind = "full",
+  alreadyPaidCents = 0
+): "pay" | "deposit" | ReviewReason {
   if (!invoice) return "no_invoice";
   if (invoice.status === "paid") {
     return invoice.paidAt && Date.parse(invoice.paidAt) === Date.parse(paidAt) ? "pay" : "already_paid";
   }
   if (invoice.status === "void") return "void";
-  if (invoice.totalCents !== chargedCents) return "amount";
+  if (kind === "deposit") {
+    return chargedCents === depositCentsFor(invoice.totalCents) ? "deposit" : "amount";
+  }
+  if (alreadyPaidCents + chargedCents !== invoice.totalCents) return "amount";
   return "pay";
 }
 

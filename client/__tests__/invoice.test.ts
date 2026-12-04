@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  invoiceAmountDueNow,
   invoiceCheckPayable,
   invoiceContent,
+  invoiceFooterNote,
   invoiceView,
   isInvoiceable,
   issuedAtFor,
@@ -214,6 +216,101 @@ describe("invoiceCheckPayable: who to make a check out to", () => {
     expect(invoiceCheckPayable({ status: "unpaid", dueAt: null })).toBeNull();
     expect(invoiceCheckPayable({ status: "paid", dueAt: null })).toBeNull();
     expect(invoiceCheckPayable({ status: "void", dueAt: null })).toBeNull();
+  });
+
+  it("is offered on the 30/70 and pay-in-full plans as soon as they are approved", () => {
+    const checks = { payee: "Texas Jury Study", addressLines: ["402 Simonton St", "Conroe, TX 77301"] };
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "deposit", approved: true })).toEqual(checks);
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "full", approved: true })).toEqual(checks);
+    // Nothing is owed yet before approval.
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "deposit", approved: false })).toBeNull();
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "full", approved: false })).toBeNull();
+  });
+
+  it("holds the balance's check instructions until the focus group has a day", () => {
+    expect(
+      invoiceCheckPayable({
+        status: "unpaid",
+        dueAt: null,
+        paymentPlan: "deposit",
+        approved: true,
+        depositPaid: true,
+        remainingCents: 119000,
+      })
+    ).toBeNull();
+    expect(
+      invoiceCheckPayable({
+        status: "unpaid",
+        dueAt: due,
+        paymentPlan: "deposit",
+        approved: true,
+        depositPaid: true,
+        remainingCents: 119000,
+      })
+    ).not.toBeNull();
+  });
+});
+
+describe("invoiceAmountDueNow: what the invoice asks for now", () => {
+  const base = {
+    status: "unpaid" as const,
+    approved: true,
+    paymentPlan: "deposit" as const,
+    totalCents: 170000,
+    depositCents: 51000,
+    depositPaid: false,
+    paidCents: 0,
+    remainingCents: 170000,
+  };
+
+  it("asks for the deposit first, then the remaining balance", () => {
+    expect(invoiceAmountDueNow(base)).toBe(51000);
+    expect(invoiceAmountDueNow({ ...base, approved: false })).toBe(170000);
+    expect(invoiceAmountDueNow({ ...base, depositPaid: true, paidCents: 51000, remainingCents: 119000 })).toBe(119000);
+    expect(invoiceAmountDueNow({ ...base, paidCents: 51000, remainingCents: 119000 })).toBe(119000);
+  });
+
+  it("asks for the whole invoice on the pay-in-full plan and for legacy cases", () => {
+    expect(invoiceAmountDueNow({ ...base, paymentPlan: "full" })).toBe(170000);
+    expect(invoiceAmountDueNow({ ...base, paymentPlan: "scheduled" })).toBe(170000);
+  });
+
+  it("keeps the total once paid or void", () => {
+    expect(invoiceAmountDueNow({ ...base, status: "paid" })).toBe(170000);
+    expect(invoiceAmountDueNow({ ...base, status: "void" })).toBe(170000);
+  });
+});
+
+describe("invoiceFooterNote: the payment schedule in words", () => {
+  const base = {
+    status: "unpaid" as const,
+    dueAt: ct("2026-10-29", "23:59"),
+    approved: true,
+    paymentPlan: "deposit" as const,
+    depositCents: 51000,
+    balanceCents: 119000,
+    depositPaid: false,
+    remainingCents: 170000,
+  };
+
+  it("asks for the deposit, then the balance on the focus-group day", () => {
+    expect(invoiceFooterNote(base)).toContain("Your 30% deposit ($510.00) is due now");
+    expect(invoiceFooterNote(base)).toContain("the remaining $1,190.00 is due on the day of your focus group");
+    expect(invoiceFooterNote({ ...base, approved: false })).toContain("Once approved, 30% ($510.00) is due");
+    expect(invoiceFooterNote({ ...base, depositPaid: true, remainingCents: 119000 })).toContain(
+      "Deposit received. The remaining $1,190.00 is due by"
+    );
+  });
+
+  it("says the pay-in-full plan is due on approval, not the focus-group day", () => {
+    expect(invoiceFooterNote({ ...base, paymentPlan: "full" })).toContain("ready to pay now");
+    expect(invoiceFooterNote({ ...base, paymentPlan: "full", approved: false })).toContain(
+      "Once your case is approved, your invoice is due"
+    );
+  });
+
+  it("keeps the old one-payment wording for legacy cases", () => {
+    expect(invoiceFooterNote({ ...base, paymentPlan: "scheduled" })).toContain("Payment is due by");
   });
 });
 

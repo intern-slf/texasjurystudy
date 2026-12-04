@@ -44,13 +44,14 @@ type CaseInfo = {
   deleted_at: string | null;
   delivery_mode: string | null;
   hours_requested: number | null;
+  payment_plan: string | null;
   owner_id: string;
 };
 
 async function loadCase(caseId: string): Promise<CaseInfo | null> {
   const { data } = await supabaseAdmin
     .from("cases")
-    .select("id, title, admin_status, status, deleted_at, delivery_mode, hours_requested, user_id, requestee_id")
+    .select("id, title, admin_status, status, deleted_at, delivery_mode, hours_requested, payment_plan, user_id, requestee_id")
     .eq("id", caseId)
     .maybeSingle();
   if (!data) return null;
@@ -62,6 +63,7 @@ async function loadCase(caseId: string): Promise<CaseInfo | null> {
     deleted_at: data.deleted_at,
     delivery_mode: data.delivery_mode,
     hours_requested: data.hours_requested,
+    payment_plan: data.payment_plan,
     owner_id: data.requestee_id || data.user_id,
   };
 }
@@ -176,6 +178,70 @@ export async function markBookingUnpaid(caseId: string): Promise<Result> {
     return fail("Couldn't mark it unpaid. Try again.");
   }
   if (!data?.length) return fail("Nothing changed. Refresh the page: it may already be marked unpaid.");
+
+  revalidateBooking(caseId);
+  return { ok: true };
+}
+
+/**
+ * The firm paid its 30% deposit by check. Recorded on the booking so the
+ * dashboard, calendar and invoice show it; paid_at stays the fully-paid mark.
+ * A firm on the one-payment plan has no deposit to record.
+ */
+export async function markDepositPaid(caseId: string): Promise<Result> {
+  const adminId = await requireAdmin();
+  if (!isUuid(caseId)) return fail("That booking doesn't exist.");
+
+  const theCase = await loadCase(caseId);
+  if (!theCase) return fail("That booking doesn't exist.");
+  if (theCase.payment_plan !== "deposit") return fail("This case is on the pay-in-full plan, so it has no deposit.");
+
+  const supabase = await createClient();
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from("requestee_slot_bookings")
+    .update({ deposit_paid_at: now, deposit_paid_by: adminId, updated_at: now })
+    .eq("case_id", caseId)
+    .is("deposit_paid_at", null)
+    .is("paid_at", null)
+    .select("case_id");
+
+  if (error) {
+    console.error("[markDepositPaid] update failed:", error);
+    return fail("Couldn't record the deposit. Try again.");
+  }
+  if (!data?.length) {
+    const booking = (await getBookingsForCases([caseId])).get(caseId);
+    if (!booking) return fail("This case has no booking yet. Book a time first.");
+    return fail("Nothing changed. Refresh the page: the deposit may already be recorded, or the case is paid.");
+  }
+
+  revalidateBooking(caseId);
+  return { ok: true };
+}
+
+/** Undo a check deposit recorded by mistake, while the case isn't fully paid. */
+export async function markDepositUnpaid(caseId: string): Promise<Result> {
+  await requireAdmin();
+  if (!isUuid(caseId)) return fail("That booking doesn't exist.");
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("requestee_slot_bookings")
+    .update({ deposit_paid_at: null, deposit_paid_by: null, updated_at: new Date().toISOString() })
+    .eq("case_id", caseId)
+    .not("deposit_paid_at", "is", null)
+    // Only a check deposit has a staff member who recorded it; an online
+    // deposit's marker belongs to the Stripe payment and isn't ours to clear.
+    .not("deposit_paid_by", "is", null)
+    .is("paid_at", null)
+    .select("case_id");
+
+  if (error) {
+    console.error("[markDepositUnpaid] update failed:", error);
+    return fail("Couldn't undo the deposit. Try again.");
+  }
+  if (!data?.length) return fail("Nothing changed. Refresh the page: the case may already be paid in full.");
 
   revalidateBooking(caseId);
   return { ok: true };
@@ -377,7 +443,18 @@ export async function assignSlot(caseId: string, slotId: string): Promise<Result
   const warning = await notify(
     firmEmail,
     (to) =>
-      sendSlotHeldEmail({ to, caseId, caseTitle: theCase.title, slot, dueAt, paid, hoursRequested: theCase.hours_requested }),
+      sendSlotHeldEmail({
+        to,
+        caseId,
+        caseTitle: theCase.title,
+        slot,
+        dueAt,
+        paid,
+        paymentPlan: theCase.payment_plan === "deposit" ? "deposit" : theCase.payment_plan === "full" ? "full" : "scheduled",
+        approved: theCase.admin_status === "approved" || theCase.admin_status === "submitted",
+        depositPaid: !!existing?.deposit_paid_at,
+        hoursRequested: theCase.hours_requested,
+      }),
     {
       subject: `Time booked for a firm: ${theCase.title}`,
       heading: "An admin booked a time for a firm",

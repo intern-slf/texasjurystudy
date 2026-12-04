@@ -50,12 +50,13 @@ type OwnCase = {
   deleted_at: string | null;
   delivery_mode: string | null;
   hours_requested: number | null;
+  payment_plan?: string | null;
 };
 
 async function loadOwnCase(caseId: string, userId: string): Promise<OwnCase | null> {
   const { data } = await supabaseAdmin
     .from("cases")
-    .select("id, title, user_id, requestee_id, admin_status, status, deleted_at, delivery_mode, hours_requested")
+    .select("id, title, user_id, requestee_id, admin_status, status, deleted_at, delivery_mode, hours_requested, payment_plan")
     .eq("id", caseId)
     .maybeSingle();
   if (!data || (data.user_id !== userId && data.requestee_id !== userId)) return null;
@@ -217,6 +218,9 @@ export async function chooseTimeSlot(
         slot,
         dueAt: paymentDueAt({ slot })!,
         paid,
+        paymentPlan: theCase.payment_plan === "deposit" ? "deposit" : theCase.payment_plan === "full" ? "full" : "scheduled",
+        approved: theCase.admin_status === "approved" || theCase.admin_status === "submitted",
+        depositPaid: !!existing?.deposit_paid_at,
         hoursRequested: theCase.hours_requested,
       });
     } catch (err) {

@@ -1,12 +1,14 @@
 import { emailWrapper, escHtml, sendEmail } from "@/lib/mail";
 import { SUPPORT_EMAIL } from "@/lib/legal-constants";
-import { INVOICE_STATUS_LABEL, invoiceCheckPayable, type InvoiceView } from "@/lib/invoice";
+import { INVOICE_STATUS_LABEL, invoiceAmountDueNow, invoiceCheckPayable, type InvoiceView } from "@/lib/invoice";
 import { formatCents } from "@/lib/receipt-pricing";
 import { formatDeadline } from "@/lib/slotBooking";
 import { formatCentralDate } from "@/lib/timezone";
 import { invoicePdfFileName } from "@/lib/invoicePdf";
 import { STRIPE_MIN_CHARGE_CENTS } from "@/lib/invoicePayment";
 import { onlinePaymentEnabled } from "@/lib/stripe";
+import type { InvoicePaymentRow } from "@/lib/invoicePayment";
+import { onlinePaymentBlock } from "@/lib/invoicePayment";
 
 /**
  * The invoice, emailed to the firm by an admin (lib/actions/adminInvoice.ts),
@@ -24,15 +26,26 @@ export function invoiceEmailSubject(invoice: Pick<InvoiceView, "number" | "caseT
   return `Invoice ${invoice.number}: ${invoice.caseTitle} | Texas Jury Study`;
 }
 
-export function invoiceEmailHtml(caseId: string, invoice: InvoiceView): string {
+export function invoiceEmailHtml(
+  caseId: string,
+  invoice: InvoiceView,
+  payments: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[] = []
+): string {
   const paid = invoice.status === "paid";
   const overdue = invoice.status === "overdue";
-  // Only once the case is scheduled: before that the invoice has no due date.
+  // The payment the firm can make from this email: the deposit once approved,
+  // otherwise the balance/full amount. Mirrors onlinePaymentBlock so the
+  // email never offers a payment the invoice page would refuse.
+  const schedule = invoice.paymentPlan === "deposit";
+  const kind = schedule ? (invoice.depositPaid ? "balance" : "deposit") : "full";
   const payable =
     onlinePaymentEnabled() &&
-    (invoice.status === "unpaid" || overdue) &&
-    !!invoice.dueAt &&
-    invoice.totalCents >= STRIPE_MIN_CHARGE_CENTS;
+    (invoice.paymentPlan === "scheduled"
+      ? // The old one-payment flow: payable once the focus group has a day.
+        invoice.totalCents >= STRIPE_MIN_CHARGE_CENTS &&
+        (invoice.status === "unpaid" || overdue) &&
+        !!invoice.dueAt
+      : onlinePaymentBlock(invoice, payments, kind) === null);
 
   const facts: Array<[label: string, value: string]> = [
     ["Invoice #", invoice.number],
@@ -58,15 +71,30 @@ export function invoiceEmailHtml(caseId: string, invoice: InvoiceView): string {
     )
     .join("");
 
+  const deposit = formatCents(invoice.depositCents);
+  const balance = formatCents(invoice.balanceCents);
+  const remaining = formatCents(invoice.remainingCents);
   const closing = paid
     ? "This invoice has been paid in full, thank you. We're sending it for your records."
-    : overdue && invoice.dueAt
-      ? `Payment was due ${escHtml(formatDeadline(invoice.dueAt))}. Please pay it as soon as you can.`
-      : invoice.dueAt
-        ? `Please pay it by <strong>${escHtml(formatDeadline(invoice.dueAt))}</strong>.`
-        : invoice.status === "unpaid"
-          ? "Nothing is due yet: payment will be due on the day of your focus group, once it's scheduled."
-          : "";
+    : schedule && invoice.depositPaid
+      ? `Your deposit is received. The remaining <strong>${remaining}</strong> is due ${
+          invoice.dueAt ? `by <strong>${escHtml(formatDeadline(invoice.dueAt))}</strong>` : "on the day of your focus group"
+        }.`
+      : schedule && invoice.approved
+        ? `Your 30% deposit of <strong>${deposit}</strong> is due now. The remaining ${balance} is due on the day of your focus group.`
+        : schedule
+          ? `Once your case is approved, a 30% deposit of <strong>${deposit}</strong> is due; the remaining ${balance} is due on the day of your focus group.`
+          : invoice.paymentPlan === "full"
+            ? invoice.approved
+              ? "Your invoice is ready to pay now."
+              : "Once your case is approved, your invoice is due."
+            : overdue && invoice.dueAt
+              ? `Payment was due ${escHtml(formatDeadline(invoice.dueAt))}. Please pay it as soon as you can.`
+              : invoice.dueAt
+                ? `Please pay it by <strong>${escHtml(formatDeadline(invoice.dueAt))}</strong>.`
+                : invoice.status === "unpaid"
+                  ? "Nothing is due yet: payment will be due on the day of your focus group, once it's scheduled."
+                  : "";
 
   const checks = invoiceCheckPayable(invoice);
   const checksBlock = checks
@@ -106,10 +134,45 @@ export function invoiceEmailHtml(caseId: string, invoice: InvoiceView): string {
       ${rows}
     </table>
 
+    ${
+      schedule
+        ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:6px;margin:0 0 16px;">
+      <tr><td colspan="2" style="padding:12px 20px 4px;${LABEL}">Payment schedule</td></tr>
+      <tr>
+        <td style="padding:6px 20px;font-size:14px;color:#475569;">30% deposit <span style="color:#64748b;">${invoice.depositPaid ? "(received)" : invoice.approved ? "(due now)" : "(due when approved)"}</span></td>
+        <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${deposit}</td>
+      </tr>
+      <tr>
+        <td style="padding:6px 20px;font-size:14px;color:#475569;">70% balance <span style="color:#64748b;">${invoice.dueAt ? `(due ${escHtml(formatDeadline(invoice.dueAt))})` : "(due on focus-group day)"}</span></td>
+        <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${balance}</td>
+      </tr>
+      <tr>
+        <td style="padding:6px 20px 14px;font-size:14px;color:#475569;">Received so far</td>
+        <td style="padding:6px 20px 14px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${formatCents(invoice.paidCents)}</td>
+      </tr>
+    </table>`
+        : ""
+    }
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#eff6ff;border-radius:6px;margin:0 0 24px;">
       <tr>
-        <td style="padding:16px 20px;font-size:15px;font-weight:700;color:#2563eb;">${paid ? "Total paid" : "Amount due"}</td>
-        <td style="padding:16px 20px;text-align:right;font-size:22px;font-weight:700;color:#2563eb;">${formatCents(invoice.totalCents)}</td>
+        <td style="padding:16px 20px;font-size:15px;font-weight:700;color:#2563eb;">${
+          paid
+            ? "Total paid"
+            : schedule
+              ? invoice.approved && !invoice.depositPaid && invoice.paidCents === 0
+                ? "30% deposit due now"
+                : invoice.depositPaid || invoice.paidCents > 0
+                  ? "Remaining balance"
+                  : "Invoice total"
+              : "Amount due"
+        }</td>
+        <td style="padding:16px 20px;text-align:right;font-size:22px;font-weight:700;color:#2563eb;">${
+          formatCents(invoiceAmountDueNow(invoice))
+        }${
+          invoiceAmountDueNow(invoice) !== invoice.totalCents
+            ? `<span style="display:block;font-size:11px;font-weight:500;color:#3b82f6;">Invoice total ${formatCents(invoice.totalCents)}</span>`
+            : ""
+        }</td>
       </tr>
     </table>
 ${checksBlock}
@@ -137,11 +200,12 @@ export async function sendInvoiceEmail(args: {
   caseId: string;
   invoice: InvoiceView;
   pdf: Uint8Array;
+  payments?: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type">[];
 }): Promise<{ attached: boolean }> {
   const result = await sendEmail({
     to: args.to,
     subject: invoiceEmailSubject(args.invoice),
-    html: invoiceEmailHtml(args.caseId, args.invoice),
+    html: invoiceEmailHtml(args.caseId, args.invoice, args.payments),
     attachments: [
       {
         filename: invoicePdfFileName(args.invoice),

@@ -39,16 +39,13 @@ export async function emailInvoice(caseId: string): Promise<Result> {
   const to = invoice.billedTo.email;
   if (!to) return fail("The firm has no email address on file. Download the PDF and send it directly.");
 
-  // Only the "paid with" line depends on this, so a failed read just leaves it off.
-  const paidWith =
-    invoice.status === "paid"
-      ? invoicePaidWith(
-          await getInvoicePayments(caseId).catch((err) => {
-            console.error("[emailInvoice] couldn't read online payments:", err);
-            return null;
-          })
-        )
-      : null;
+  // The schedule and the "paid with" line both depend on this. A failed read
+  // just leaves the payment summary at its defaults.
+  const payments = await getInvoicePayments(caseId).catch((err) => {
+    console.error("[emailInvoice] couldn't read online payments:", err);
+    return null;
+  });
+  const paidWith = invoice.status === "paid" ? invoicePaidWith(payments) : null;
 
   let pdf: Uint8Array;
   try {
@@ -60,7 +57,7 @@ export async function emailInvoice(caseId: string): Promise<Result> {
 
   let attached: boolean;
   try {
-    ({ attached } = await sendInvoiceEmail({ to, caseId, invoice, pdf }));
+    ({ attached } = await sendInvoiceEmail({ to, caseId, invoice, pdf, payments: payments ?? [] }));
   } catch (err) {
     console.error("[emailInvoice] email failed:", err);
     return fail(`The email to ${to} failed. Try again in a minute.`);

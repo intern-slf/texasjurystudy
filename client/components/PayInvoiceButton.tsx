@@ -5,6 +5,7 @@ import { preconnect } from "react-dom";
 import { CreditCard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { startInvoicePayment } from "@/lib/actions/requesteeInvoicePayment";
+import type { PaymentKind } from "@/lib/paymentSchedule";
 
 const CHECKOUT_ORIGIN = "https://checkout.stripe.com";
 
@@ -23,10 +24,13 @@ const CHECKOUT_ORIGIN = "https://checkout.stripe.com";
 export default function PayInvoiceButton({
   caseId,
   amountLabel,
+  kind = "full",
   placement = "toolbar",
 }: {
   caseId: string;
   amountLabel: string;
+  /** Which part of the invoice this button pays. */
+  kind?: PaymentKind;
   /** toolbar: small, at the top right. footer: larger, centered under the invoice. */
   placement?: "toolbar" | "footer";
 }) {
@@ -46,7 +50,7 @@ export default function PayInvoiceButton({
     setError("");
     startTransition(async () => {
       try {
-        const result = await startInvoicePayment(caseId);
+        const result = await startInvoicePayment(caseId, kind);
         if (result.ok) {
           setLeaving(true);
           window.location.assign(result.url);

@@ -1,0 +1,130 @@
+/**
+ * The payment schedule for a case's invoice: once the case is approved, the
+ * firm pays a 30% deposit, or the whole invoice if it prefers, and the
+ * remaining 70% is due on the day of its focus group.
+ *
+ * Amounts are in cents. The deposit is rounded to the nearest cent and the
+ * balance is what's left, so the two always add up to the invoice total.
+ *
+ * Nothing here touches the database, so the server actions, the screens and the
+ * tests share these rules.
+ */
+
+export const DEPOSIT_PERCENT = 30;
+
+/**
+ * Which payment plan the case is on.
+ *
+ *   deposit    30% once approved, 70% on the focus-group day (the default).
+ *   full       the whole invoice once approved, chosen instead of the deposit.
+ *   scheduled  the old one-payment flow: the whole invoice on the focus-group
+ *              day. Kept for cases billed before installments existed.
+ */
+export type PaymentPlan = "deposit" | "full" | "scheduled";
+
+export function isPaymentPlan(value: unknown): value is PaymentPlan {
+  return value === "deposit" || value === "full" || value === "scheduled";
+}
+
+/** Which part of the invoice a Checkout payment is for. */
+export type PaymentKind = "deposit" | "balance" | "full";
+
+export const PAYMENT_KINDS: readonly PaymentKind[] = ["deposit", "balance", "full"];
+
+export function isPaymentKind(value: unknown): value is PaymentKind {
+  return typeof value === "string" && (PAYMENT_KINDS as readonly string[]).includes(value);
+}
+
+/** 30% of the invoice, rounded to the nearest cent. */
+export function depositCentsFor(totalCents: number): number {
+  return Math.round((totalCents * DEPOSIT_PERCENT) / 100);
+}
+
+/** The 70% balance on an invoice with no payments yet. */
+export function balanceCentsFor(totalCents: number): number {
+  return Math.max(0, totalCents - depositCentsFor(totalCents));
+}
+
+/**
+ * What a payment of `kind` should charge now, given what has already been
+ * received. A balance payment is whatever remains after earlier payments.
+ */
+export function paymentAmountFor(kind: PaymentKind, totalCents: number, paidCents: number): number {
+  switch (kind) {
+    case "deposit":
+      return depositCentsFor(totalCents);
+    case "balance":
+      return Math.max(0, totalCents - paidCents);
+    case "full":
+      return Math.max(0, totalCents - paidCents);
+  }
+}
+
+/** The payment rows the schedule needs; structural so invoice.ts can use it too. */
+export type PaymentLedgerRow = {
+  amount_cents: number;
+  status: string;
+  payment_type: PaymentKind;
+};
+
+export type PaymentSummary = {
+  /** 30% of the current invoice total. */
+  depositCents: number;
+  /** 70% of the current invoice total, before any payments. */
+  balanceCents: number;
+  /** Money received so far (succeeded payments). */
+  paidCents: number;
+  /** What's left to pay on the invoice. */
+  remainingCents: number;
+  /** A deposit (or more) has been received. */
+  depositPaid: boolean;
+  /** The whole invoice has been received. */
+  fullyPaid: boolean;
+  /** A bank payment clearing, or a payment held for review. */
+  underway: "processing" | "review" | null;
+};
+
+/**
+ * Where the invoice stands, from its total and its payment rows.
+ *
+ * `offlineDepositPaid` covers a deposit the firm paid by check, which the
+ * admin records on the booking rather than in invoice_payments. Once the
+ * deposit (or the whole invoice) has also arrived online, that row is the
+ * record of it and the check marker stops counting, so it isn't counted twice.
+ */
+export function summarizePayments(
+  totalCents: number,
+  payments: Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type">[],
+  offlineDepositPaid = false
+): PaymentSummary {
+  const succeeded = payments.filter((p) => p.status === "succeeded");
+  const depositCents = depositCentsFor(totalCents);
+  const hasType = (type: PaymentKind) => succeeded.some((p) => (p.payment_type ?? "full") === type);
+  // A check deposit counts only while no online payment covers that same
+  // installment: once the deposit arrives online, or the whole invoice was
+  // paid online, the Stripe row is the record and the check marker must not
+  // count it twice. A later online balance payment is a separate 70%.
+  const onlineDepositPaid = hasType("deposit");
+  const onlineFullPaid = hasType("full");
+  const offlineCounts = offlineDepositPaid && !onlineDepositPaid && !onlineFullPaid;
+  const paidCents =
+    succeeded.reduce((sum, p) => sum + p.amount_cents, 0) + (offlineCounts ? depositCents : 0);
+  return {
+    depositCents,
+    balanceCents: balanceCentsFor(totalCents),
+    paidCents,
+    remainingCents: Math.max(0, totalCents - paidCents),
+    depositPaid:
+      offlineCounts ||
+      onlineDepositPaid ||
+      onlineFullPaid ||
+      // A deposit is at least 30% of the invoice.
+      (succeeded.length > 0 && paidCents >= depositCents),
+    fullyPaid: paidCents >= totalCents,
+    underway: payments.some((p) => p.status === "review")
+      ? "review"
+      : payments.some((p) => p.status === "processing")
+        ? "processing"
+        : null,
+  };
+}

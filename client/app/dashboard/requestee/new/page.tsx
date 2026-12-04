@@ -14,7 +14,7 @@ import {
   DEFAULT_DELIVERY_MODE,
   normalizeDeliveryMode,
 } from "@/lib/case/deliveryMode";
-import { baseRatePerHourCents, formatCents } from "@/lib/receipt-pricing";
+import { baseRatePerHourCents, calculateReceiptPrice, formatCents } from "@/lib/receipt-pricing";
 import { TEXAS_COUNTIES } from "@/lib/constants/texas-counties";
 import { catchmentSentence } from "@/lib/constants/offline-catchment";
 import { CaseFilters } from "@/lib/filter-utils";
@@ -28,6 +28,7 @@ import { describeSlot, type TimeSlot } from "@/lib/requesteeTimeSlots";
 import { formatDeadline, slotFitsHours } from "@/lib/slotBooking";
 import { deadlineForTimeframe } from "@/lib/case/deadline";
 import { centralDateTimeToISO } from "@/lib/timezone";
+import { balanceCentsFor, depositCentsFor, type PaymentPlan } from "@/lib/paymentSchedule";
 
 function VideoPlayer({ url, className = "" }: { url: string; className?: string }) {
   if (!url) {
@@ -171,6 +172,9 @@ export default function NewCasePage() {
   });
 
   const [caseId, setCaseId] = useState<string | null>(null);
+  // 30% at approval and the rest on the focus-group day, or the whole invoice
+  // at approval. Chosen before the case exists, saved with it.
+  const [paymentPlan, setPaymentPlan] = useState<PaymentPlan>("deposit");
   const [loading, setLoading] = useState(false);
   const [driveLink, setDriveLink] = useState("");
   const [driveLinkSaved, setDriveLinkSaved] = useState(false);
@@ -325,6 +329,7 @@ export default function NewCasePage() {
 
         documentation_type: form.documentation_type, // Now explicitly handled
         status: "current",
+        payment_plan: paymentPlan,
         // The date and hour are Central Time, the zone the firm is shown them in
         // everywhere else. new Date() read them in the browser's own zone.
         scheduled_at: usingSlot ? null : centralDateTimeToISO(form.scheduled_at),
@@ -840,6 +845,78 @@ export default function NewCasePage() {
             >
               <PromoCodeField value={promo} onChange={setPromo} disabled={loading} />
             </ReceiptPricingPreview>
+
+            {/* PAYMENT PLAN: nothing is charged now; the choice is saved with
+                the case and paid once it's approved. */}
+            {(() => {
+              const quote = calculateReceiptPrice(
+                {
+                  gender: filters.gender,
+                  race: filters.race,
+                  age: filters.age.min || filters.age.max
+                    ? { min: Number(filters.age.min) || 18, max: Number(filters.age.max) || 99 }
+                    : undefined,
+                  location: { state: filters.location.state, county: filters.location.county },
+                  political_affiliation: filters.political_affiliation,
+                  eligibility: {
+                    served_on_jury: filters.eligibility.served_on_jury || "Any",
+                    has_children: filters.eligibility.has_children || "Any",
+                    served_armed_forces: filters.eligibility.served_armed_forces || "Any",
+                    currently_employed: filters.eligibility.currently_employed || "Any",
+                  },
+                  socioeconomic: {
+                    marital_status: filters.socioeconomic.marital_status,
+                    education_level: filters.socioeconomic.education_level,
+                    family_income: filters.socioeconomic.family_income,
+                    availability: filters.socioeconomic.availability,
+                  },
+                } as CaseFilters,
+                form.hours_requested ? Number(form.hours_requested) : 1,
+                form.delivery_mode,
+                promo?.percentOff ?? null
+              );
+              const deposit = depositCentsFor(quote.totalCostCents);
+              const balance = balanceCentsFor(quote.totalCostCents);
+              return (
+                <fieldset className="space-y-3 rounded-2xl border bg-card p-5 shadow-sm">
+                  <legend className="px-1 text-sm font-semibold">How would you like to pay?</legend>
+                  <p className="text-xs text-muted-foreground">
+                    Nothing is charged now. Once your case is approved, you can pay the
+                    {paymentPlan === "deposit" ? " 30% deposit" : " full invoice"} online.
+                  </p>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                    <input
+                      type="radio"
+                      name="payment-plan"
+                      className="mt-1"
+                      checked={paymentPlan === "deposit"}
+                      onChange={() => setPaymentPlan("deposit")}
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold">30% deposit, then the balance</span>
+                      <span className="block text-sm text-muted-foreground">
+                        {formatCents(deposit)} when approved, then {formatCents(balance)} on the day of your focus group.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                    <input
+                      type="radio"
+                      name="payment-plan"
+                      className="mt-1"
+                      checked={paymentPlan === "full"}
+                      onChange={() => setPaymentPlan("full")}
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold">Pay in full</span>
+                      <span className="block text-sm text-muted-foreground">
+                        {formatCents(quote.totalCostCents)} when approved. Nothing more due later.
+                      </span>
+                    </span>
+                  </label>
+                </fieldset>
+              );
+            })()}
 
             {/* SAVE BUTTON */}
             <button onClick={createCaseAndUpload} disabled={loading} className="w-full py-5 bg-primary text-primary-foreground rounded-2xl font-bold text-lg shadow-xl hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-50">

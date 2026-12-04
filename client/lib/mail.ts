@@ -646,7 +646,34 @@ export async function sendPresenceDeclinedEmail(
   });
 }
 
-export async function sendApprovalEmail(to: string, caseTitle: string) {
+export async function sendApprovalEmail(
+  to: string,
+  caseTitle: string,
+  payment?: { plan: "deposit" | "full" | "scheduled"; depositCents: number; balanceCents: number; totalCents: number }
+) {
+  const money = (cents: number) =>
+    new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(cents / 100);
+  const schedule = payment
+    ? payment.plan === "deposit"
+      ? `
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#eff6ff;border-left:4px solid #2563eb;border-radius:6px;margin:0 0 28px;">
+      <tr>
+        <td style="padding:14px 20px;">
+          <p style="margin:0 0 4px;font-size:14px;color:#1e3a8a;"><strong>30% deposit due now:</strong> ${money(payment.depositCents)}</p>
+          <p style="margin:0;font-size:14px;color:#1e3a8a;"><strong>Balance due on the day of your focus group:</strong> ${money(payment.balanceCents)}</p>
+        </td>
+      </tr>
+    </table>
+    <p style="margin:0 0 28px;font-size:14px;color:#475569;">
+      You can pay the deposit online from your invoice, or pay the full ${money(payment.totalCents)} up front if you prefer.
+    </p>`
+      : payment.plan === "full"
+        ? `
+    <p style="margin:0 0 28px;font-size:14px;color:#475569;">
+      Your invoice of <strong>${money(payment.totalCents)}</strong> is ready to pay online from your case page.
+    </p>`
+        : ""
+    : "";
   const html = emailWrapper(`
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#15803d;">Case Approved</h2>
     <p style="margin:0 0 20px;font-size:15px;color:#475569;">
@@ -671,6 +698,7 @@ export async function sendApprovalEmail(to: string, caseTitle: string) {
         </td>
       </tr>
     </table>
+    ${schedule}
 
     <table role="presentation" cellpadding="0" cellspacing="0">
       <tr>

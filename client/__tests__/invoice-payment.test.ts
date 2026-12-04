@@ -8,6 +8,7 @@ import {
   paymentMethodLabel,
   settleOutcome,
 } from "@/lib/invoicePayment";
+import { summarizePayments } from "@/lib/paymentSchedule";
 
 /* ---------------------------------------------------------------------------
    Paying an invoice online with Stripe Checkout: the rules (lib/invoicePayment),
@@ -69,7 +70,13 @@ function invoiceData({
   paidAt = null as string | null,
   // Scheduled: the case holds a time, so payment is asked for.
   dueAt = "2026-11-20T05:59:00.000Z" as string | null,
+  approved = true,
+  paymentPlan = "full",
+  paidCents = 0,
+  depositPaid = false,
+  remainingCents = null as number | null,
 } = {}) {
+  const remaining = remainingCents ?? totalCents;
   return {
     invoice: {
       number: "INV-2026-0007",
@@ -81,6 +88,14 @@ function invoiceData({
       billedTo: { name: "Jane Doe", email: "jane@firm.com" },
       lines: [],
       totalCents,
+      approved,
+      paymentPlan,
+      depositCents: Math.round(totalCents * 0.3),
+      balanceCents: totalCents - Math.round(totalCents * 0.3),
+      paidCents,
+      depositPaid,
+      remainingCents: remaining,
+      underway: null,
     },
     ownerIds,
   };
@@ -94,6 +109,7 @@ function payment(overrides: Record<string, unknown> = {}) {
     stripe_checkout_session_id: "cs_old",
     stripe_payment_intent_id: null,
     amount_cents: 150000,
+    payment_type: "full",
     livemode: false,
     status: "open",
     created_at: "2026-11-19T10:00:00.000Z",
@@ -137,7 +153,7 @@ beforeEach(() => {
 });
 
 describe("onlinePaymentBlock", () => {
-  const owed = { status: "unpaid" as const, totalCents: 150000, dueAt: "2026-10-30T04:59:00.000Z" };
+  const owed = { status: "unpaid" as const, totalCents: 150000, dueAt: "2026-10-30T04:59:00.000Z", approved: true };
 
   it("lets an unpaid or overdue invoice be paid", () => {
     expect(onlinePaymentBlock(owed, [])).toBeNull();
@@ -152,10 +168,118 @@ describe("onlinePaymentBlock", () => {
     expect(onlinePaymentBlock({ ...owed, totalCents: 49 }, [])).toBe("too_small");
   });
 
-  it("refuses an invoice whose case isn't scheduled yet: it has no due date", () => {
-    expect(onlinePaymentBlock({ ...owed, dueAt: null }, [])).toBe("not_scheduled");
+  it("asks for a one-payment invoice once it has a due date, as before", () => {
+    expect(onlinePaymentBlock({ ...owed, dueAt: null }, [])).toBeNull();
+    expect(onlinePaymentBlock({ ...owed, dueAt: null }, [], "balance")).toBe("not_scheduled");
     // Already paid still reads as paid.
     expect(onlinePaymentBlock({ ...owed, status: "paid", dueAt: null }, [])).toBe("paid");
+  });
+
+  it("holds the deposit until the case is approved, and the balance until the focus group has a day", () => {
+    expect(onlinePaymentBlock({ ...owed, approved: false }, [], "deposit")).toBe("not_due");
+    expect(onlinePaymentBlock({ ...owed, approved: false, dueAt: null }, [], "full")).toBe("not_due");
+    expect(onlinePaymentBlock({ ...owed, approved: true, dueAt: null }, [], "deposit")).toBeNull();
+    expect(onlinePaymentBlock({ ...owed, approved: true, dueAt: null }, [], "balance")).toBe("not_scheduled");
+  });
+
+  it("lets a firm on the 30/70 plan pay the whole invoice up front once approved", () => {
+    const plan = { ...owed, paymentPlan: "deposit" as const, dueAt: null };
+    expect(onlinePaymentBlock(plan, [], "full")).toBeNull();
+    // Not before approval, and not the deposit after it has arrived.
+    expect(onlinePaymentBlock({ ...plan, approved: false }, [], "full")).toBe("not_due");
+    expect(onlinePaymentBlock(plan, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000 }], "deposit")).toBe(
+      "paid"
+    );
+    // A check deposit counts even though it has no payment row.
+    expect(onlinePaymentBlock({ ...plan, depositPaid: true }, [], "deposit")).toBe("paid");
+  });
+
+  it("only asks for the balance once the deposit is in and the focus group has a day", () => {
+    const plan = { ...owed, paymentPlan: "deposit" as const };
+    expect(onlinePaymentBlock(plan, [], "balance")).toBe("not_due");
+    expect(onlinePaymentBlock(plan, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000 }], "balance")).toBeNull();
+    expect(
+      onlinePaymentBlock({ ...plan, dueAt: null }, [{ status: "succeeded", payment_type: "deposit", amount_cents: 45000 }], "balance")
+    ).toBe("not_scheduled");
+    // Other plans have no 30/70 balance.
+    expect(onlinePaymentBlock({ ...plan, paymentPlan: "full" as const }, [], "balance")).toBe("not_due");
+    expect(onlinePaymentBlock({ ...plan, paymentPlan: "scheduled" as const }, [], "balance")).toBe("not_due");
+  });
+
+  it("asks for the pay-in-full plan once approved, even before the focus group has a day", () => {
+    const plan = { ...owed, paymentPlan: "full" as const, dueAt: null };
+    expect(onlinePaymentBlock(plan, [], "full")).toBeNull();
+    expect(onlinePaymentBlock({ ...plan, approved: false }, [], "full")).toBe("not_due");
+    // Legacy one-payment invoices keep the focus-group-day rule.
+    const legacy = { ...owed, paymentPlan: "scheduled" as const, dueAt: null };
+    expect(onlinePaymentBlock(legacy, [], "full")).toBe("not_scheduled");
+    expect(onlinePaymentBlock({ ...legacy, dueAt: owed.dueAt, approved: false }, [], "full")).toBeNull();
+  });
+});
+
+describe("summarizePayments", () => {
+  const deposit = { amount_cents: 45000, status: "succeeded", payment_type: "deposit" as const };
+  const balance = { amount_cents: 105000, status: "succeeded", payment_type: "balance" as const };
+  const full = { amount_cents: 150000, status: "succeeded", payment_type: "full" as const };
+
+  it("splits the invoice 30/70, rounding the deposit", () => {
+    expect(summarizePayments(150000, [])).toMatchObject({
+      depositCents: 45000,
+      balanceCents: 105000,
+      paidCents: 0,
+      remainingCents: 150000,
+      depositPaid: false,
+      fullyPaid: false,
+      underway: null,
+    });
+    expect(summarizePayments(999, []).depositCents).toBe(300);
+    expect(summarizePayments(999, []).balanceCents).toBe(699);
+  });
+
+  it("counts a check deposit, but not twice once it arrives online", () => {
+    expect(summarizePayments(150000, [], true)).toMatchObject({
+      paidCents: 45000,
+      remainingCents: 105000,
+      depositPaid: true,
+      fullyPaid: false,
+    });
+    expect(summarizePayments(150000, [deposit], true)).toMatchObject({ paidCents: 45000, remainingCents: 105000 });
+    expect(summarizePayments(150000, [full], true)).toMatchObject({
+      paidCents: 150000,
+      fullyPaid: true,
+    });
+    // A later online balance is a separate 70%, so the check deposit still counts.
+    expect(summarizePayments(150000, [balance], true)).toMatchObject({
+      paidCents: 150000,
+      fullyPaid: true,
+      depositPaid: true,
+    });
+  });
+
+  it("tracks the installments as they arrive", () => {
+    expect(summarizePayments(150000, [deposit])).toMatchObject({
+      paidCents: 45000,
+      remainingCents: 105000,
+      depositPaid: true,
+      fullyPaid: false,
+    });
+    expect(summarizePayments(150000, [deposit, balance])).toMatchObject({
+      paidCents: 150000,
+      remainingCents: 0,
+      fullyPaid: true,
+    });
+  });
+
+  it("reports money on its way or under review, without counting it", () => {
+    expect(summarizePayments(150000, [{ amount_cents: 45000, status: "processing", payment_type: "deposit" }])).toMatchObject({
+      paidCents: 0,
+      depositPaid: false,
+      underway: "processing",
+    });
+    expect(summarizePayments(150000, [{ amount_cents: 45000, status: "review", payment_type: "deposit" }])).toMatchObject({
+      paidCents: 0,
+      underway: "review",
+    });
   });
 });
 
@@ -236,12 +360,28 @@ describe("settleOutcome", () => {
   it("knows a retry of the payment that already paid it", () => {
     expect(settleOutcome(invoice("paid", 150000, "2026-11-19T12:00:00+00:00"), 150000, at)).toBe("pay");
   });
+
+  it("takes an exact 30% deposit as a deposit, never as paying the invoice", () => {
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit")).toBe("deposit");
+    // The old total's 30% after the invoice moved on is held for review.
+    expect(settleOutcome(invoice("unpaid", 170000), 45000, at, "deposit")).toBe("amount");
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("deposit");
+  });
+
+  it("takes the balance only when the payments before it complete the invoice", () => {
+    expect(settleOutcome(invoice("unpaid"), 105000, at, "balance", 45000)).toBe("pay");
+    expect(settleOutcome(invoice("unpaid"), 105000, at, "balance", 0)).toBe("amount");
+    // A check deposit has no payment row, so the webhook passes the invoice's
+    // own paid figure as already received.
+    expect(settleOutcome(invoice("unpaid"), 105000, at, "balance", 45000)).toBe("pay");
+    expect(settleOutcome(invoice("unpaid"), 90000, at, "full", 60000)).toBe("pay");
+  });
 });
 
 describe("startInvoicePayment", () => {
-  async function start() {
+  async function start(kind: "deposit" | "balance" | "full" = "full") {
     const { startInvoicePayment } = await import("@/lib/actions/requesteeInvoicePayment");
-    return startInvoicePayment(CASE_ID);
+    return startInvoicePayment(CASE_ID, kind);
   }
 
   it("opens Checkout for the invoice total and records the session", async () => {
@@ -251,9 +391,9 @@ describe("startInvoicePayment", () => {
     const params = mocks.stripe.checkout.sessions.create.mock.calls[0][0];
     expect(params.mode).toBe("payment");
     expect(params.line_items[0].price_data.unit_amount).toBe(150000);
-    expect(params.metadata).toEqual({ case_id: CASE_ID, invoice_number: "INV-2026-0007" });
+    expect(params.metadata).toEqual({ case_id: CASE_ID, invoice_number: "INV-2026-0007", payment_type: "full" });
     expect(params.customer_email).toBe("jane@firm.com");
-    expect(params.success_url).toBe(`https://app.example.com/invoice/${CASE_ID}?payment=done`);
+    expect(params.success_url).toBe(`https://app.example.com/invoice/${CASE_ID}?payment=done&kind=full`);
     // Dynamic payment methods: card and ACH come from the Dashboard, not the code.
     expect(params).not.toHaveProperty("payment_method_types");
     expect(db.rows("invoice_payments")).toMatchObject([
@@ -298,7 +438,7 @@ describe("startInvoicePayment", () => {
       await start();
       const params = mocks.stripe.checkout.sessions.create.mock.calls[0][0];
       expect(params.cancel_url).toBe(params.success_url.replace("payment=done", "payment=cancelled"));
-      return params.success_url.replace(`/invoice/${CASE_ID}?payment=done`, "");
+      return params.success_url.replace(`/invoice/${CASE_ID}?payment=done&kind=full`, "");
     };
     try {
       // Its own addresses, where the firm is logged in.
@@ -323,10 +463,33 @@ describe("startInvoicePayment", () => {
     expect(mocks.stripe.checkout.sessions.create).not.toHaveBeenCalled();
   });
 
-  it("refuses before the case is scheduled, without touching Stripe", async () => {
-    mocks.syncInvoice.mockResolvedValue(invoiceData({ dueAt: null }));
-    expect(await start()).toEqual({ ok: false, error: "You can pay once your focus group is scheduled." });
+  it("refuses a deposit before approval, and a balance before a date, without touching Stripe", async () => {
+    mocks.syncInvoice.mockResolvedValue(invoiceData({ dueAt: null, approved: false, paymentPlan: "deposit" }));
+    expect(await start("deposit")).toEqual({ ok: false, error: "This part of the invoice isn't due yet." });
+    expect(await start("balance")).toEqual({
+      ok: false,
+      error: "You can pay the balance once your focus group has a date.",
+    });
     expect(mocks.stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+
+  it("opens Checkout for the 30% deposit once the case is approved", async () => {
+    mocks.syncInvoice.mockResolvedValue(invoiceData({ dueAt: null, paymentPlan: "deposit", remainingCents: 150000 }));
+    expect(await start("deposit")).toEqual({ ok: true, url: "https://checkout.stripe.com/c/pay/cs_new" });
+    const params = mocks.stripe.checkout.sessions.create.mock.calls[0][0];
+    expect(params.line_items[0].price_data.unit_amount).toBe(45000);
+    expect(params.metadata).toMatchObject({ payment_type: "deposit" });
+    expect(db.rows("invoice_payments")[0]).toMatchObject({ amount_cents: 45000, payment_type: "deposit" });
+  });
+
+  it("charges only what's left for the balance after a deposit", async () => {
+    mocks.syncInvoice.mockResolvedValue(
+      invoiceData({ paymentPlan: "deposit", paidCents: 45000, remainingCents: 105000 })
+    );
+    expect(await start("balance")).toEqual({ ok: true, url: "https://checkout.stripe.com/c/pay/cs_new" });
+    const params = mocks.stripe.checkout.sessions.create.mock.calls[0][0];
+    expect(params.line_items[0].price_data.unit_amount).toBe(105000);
+    expect(params.metadata).toMatchObject({ payment_type: "balance" });
   });
 
   it("refuses while online payment is off", async () => {
@@ -349,7 +512,9 @@ describe("startInvoicePayment", () => {
       id: "cs_old",
       status: "open",
       amount_total: 150000,
-      cancel_url: `https://app.example.com/invoice/${CASE_ID}?payment=cancelled`,
+      livemode: false,
+      metadata: { payment_type: "full" },
+      cancel_url: `https://app.example.com/invoice/${CASE_ID}?payment=cancelled&kind=full`,
       url: "https://checkout.stripe.com/c/pay/cs_old",
     });
 
@@ -413,6 +578,86 @@ describe("applyCheckoutEvent", () => {
 
     await apply("checkout.session.completed", { payment_status: "paid" });
     expect(db.rows("requestee_slot_bookings")).toMatchObject([{ case_id: CASE_ID, paid_at: "2026-11-19T12:00:00.000Z" }]);
+  });
+
+  it("records a deposit against the booking without marking the case paid", async () => {
+    db.reset({
+      invoice_payments: [payment({ amount_cents: 45000, payment_type: "deposit" })],
+      requestee_slot_bookings: [{ case_id: CASE_ID, slot_id: "slot-1", held_since: "x", paid_at: null }],
+    });
+
+    expect(
+      await apply("checkout.session.completed", {
+        payment_status: "paid",
+        amount_total: 45000,
+        payment_intent: "pi_1",
+        metadata: { case_id: CASE_ID, payment_type: "deposit" },
+      })
+    ).toBe("deposit paid");
+    expect(db.rows("requestee_slot_bookings")[0]).toMatchObject({
+      deposit_paid_at: "2026-11-19T12:00:00.000Z",
+      deposit_paid_by: null,
+      paid_at: null,
+    });
+    expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "succeeded", amount_cents: 45000 });
+    const mail = (mocks.sendEmail.mock.calls[0] as unknown as [{ subject: string; html: string }])[0];
+    expect(mail.subject).toContain("Deposit paid: $450.00");
+    expect(mail.html).toContain("a <strong>$450.00</strong> deposit");
+    expect(mail.html).toContain("The remaining balance is due on the day of the focus group");
+  });
+
+  it("records a deposit for a case with no booking yet", async () => {
+    db.reset({ invoice_payments: [payment({ amount_cents: 45000, payment_type: "deposit" })], requestee_slot_bookings: [] });
+
+    expect(
+      await apply("checkout.session.completed", {
+        payment_status: "paid",
+        amount_total: 45000,
+        metadata: { case_id: CASE_ID, payment_type: "deposit" },
+      })
+    ).toBe("deposit paid");
+    expect(db.rows("requestee_slot_bookings")).toMatchObject([
+      { case_id: CASE_ID, deposit_paid_at: "2026-11-19T12:00:00.000Z" },
+    ]);
+    expect(db.rows("requestee_slot_bookings")[0].paid_at ?? null).toBeNull();
+  });
+
+  it("holds a deposit that isn't 30% of the invoice as it stands for review", async () => {
+    db.reset({
+      invoice_payments: [payment({ amount_cents: 40000, payment_type: "deposit" })],
+      requestee_slot_bookings: [{ case_id: CASE_ID, slot_id: "slot-1", held_since: "x", paid_at: null }],
+    });
+
+    expect(
+      await apply("checkout.session.completed", {
+        payment_status: "paid",
+        amount_total: 40000,
+        metadata: { case_id: CASE_ID, payment_type: "deposit" },
+      })
+    ).toBe("review (amount)");
+    expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "review" });
+    expect(db.rows("requestee_slot_bookings")[0].deposit_paid_at ?? null).toBeNull();
+    expect(db.rows("requestee_slot_bookings")[0].paid_at).toBeNull();
+  });
+
+  it("marks the case paid when the balance completes it, counting a check deposit", async () => {
+    db.reset({
+      invoice_payments: [payment({ amount_cents: 105000, payment_type: "balance" })],
+      requestee_slot_bookings: [
+        { case_id: CASE_ID, slot_id: "slot-1", held_since: "x", paid_at: null, deposit_paid_at: "2026-11-01T12:00:00.000Z" },
+      ],
+    });
+    mocks.syncInvoice.mockResolvedValue(invoiceData({ paymentPlan: "deposit", paidCents: 45000, depositPaid: true }));
+
+    expect(
+      await apply("checkout.session.completed", {
+        payment_status: "paid",
+        amount_total: 105000,
+        metadata: { case_id: CASE_ID, payment_type: "balance" },
+      })
+    ).toBe("paid");
+    expect(db.rows("requestee_slot_bookings")[0]).toMatchObject({ paid_at: "2026-11-19T12:00:00.000Z" });
+    expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "succeeded" });
   });
 
   it("waits for a bank payment to clear before marking paid", async () => {

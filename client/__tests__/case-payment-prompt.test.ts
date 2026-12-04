@@ -60,6 +60,40 @@ describe("CasePaymentPrompt", () => {
     expect(render({ paid: true, dueAt: null })).toContain("Invoice paid");
     expect(render({ paid: true })).not.toContain("Pay invoice");
   });
+
+  it("asks for the 30% deposit as soon as the case is approved, before it has a date", () => {
+    const html = render({ dueAt: null, paymentPlan: "deposit", approved: true, depositCents: 45000 });
+    expect(html).toContain("Your 30% deposit of $450.00 is due now.");
+    expect(html).toContain("Pay invoice");
+  });
+
+  it("says the deposit was received until the balance is due", () => {
+    const html = render({ dueAt: null, paymentPlan: "deposit", approved: true, depositPaid: true });
+    expect(html).toContain("Deposit received");
+    expect(html).toContain("remaining balance is due on the day of your focus group");
+    expect(html).not.toContain("Pay invoice");
+  });
+
+  it("asks for the balance on the focus-group day once the deposit is in", () => {
+    expect(render({ paymentPlan: "deposit", approved: true, depositPaid: true })).toContain(
+      "Payment is due by Thu, Nov 26, 11:59 PM CT."
+    );
+    expect(render({ paymentPlan: "deposit", approved: true, depositPaid: true, nowMs: AFTER })).toContain(
+      "Payment was due Thu, Nov 26, 11:59 PM CT."
+    );
+  });
+
+  it("asks for the whole invoice once approved on the pay-in-full plan", () => {
+    const html = render({ dueAt: null, paymentPlan: "full", approved: true });
+    expect(html).toContain("Your invoice is due now.");
+    expect(html).toContain("Pay invoice");
+    expect(render({ dueAt: null, paymentPlan: "full", approved: false })).toBe("");
+  });
+
+  it("asks for nothing on the 30/70 plan until approved", () => {
+    expect(render({ dueAt: null, paymentPlan: "deposit", approved: false })).toBe("");
+    expect(render({ dueAt: DUE, paymentPlan: "deposit", approved: false })).toBe("");
+  });
 });
 
 describe("CasePaymentBadge, beside the case's name", () => {
@@ -79,5 +113,30 @@ describe("CasePaymentBadge, beside the case's name", () => {
 
   it("shows nothing before the case is scheduled", () => {
     expect(badge({ dueAt: null })).toBe("");
+  });
+
+  it("shows the deposit due once approved, with its amount", () => {
+    expect(badge({ dueAt: null, paymentPlan: "deposit", approved: true, depositCents: 45000 })).toContain(
+      "Deposit due $450.00"
+    );
+    expect(badge({ dueAt: null, paymentPlan: "deposit", approved: true })).toContain("Deposit due");
+  });
+
+  it("shows the deposit received once it is, even with no date yet", () => {
+    expect(badge({ dueAt: null, paymentPlan: "deposit", approved: true, depositPaid: true })).toContain(
+      "Deposit paid"
+    );
+  });
+
+  it("shows the pay-in-full plan due once approved, then overdue after the focus-group day", () => {
+    expect(badge({ dueAt: null, paymentPlan: "full", approved: true })).toContain("Invoice due");
+    expect(badge({ paymentPlan: "full", approved: true })).toContain("Invoice due");
+    expect(badge({ paymentPlan: "full", approved: true, nowMs: AFTER })).toContain("Invoice overdue");
+  });
+
+  it("keeps old cases on the focus-group-day schedule", () => {
+    expect(badge()).toContain("Invoice due Nov 26");
+    expect(badge({ paymentPlan: "scheduled", approved: true })).toContain("Invoice due Nov 26");
+    expect(badge({ paymentPlan: "scheduled", approved: true, nowMs: AFTER })).toContain("Invoice overdue");
   });
 });

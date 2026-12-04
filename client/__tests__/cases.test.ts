@@ -344,6 +344,9 @@ describe("Cases", () => {
         "trial-owner@example.com",
         "Trial X"
       );
+      // syncInvoiceQuietly has no invoice in this test, so the email goes without
+      // a payment schedule.
+      expect(sendApprovalEmailSpy.mock.calls[0]).toHaveLength(2);
     });
 
     it("Non-admin blocked, even the firm that owns the case", async () => {

@@ -19,6 +19,11 @@ function data({
   email = "jane@firm.com" as string | null,
   paidAt = null as string | null,
   voidedAt = null as string | null,
+  paymentPlan = "scheduled" as "deposit" | "full" | "scheduled",
+  approved = true,
+  depositPaidAt = null as string | null,
+  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full" }[],
+  withSlot = true,
 } = {}) {
   const content = invoiceContent({
     theCase: {
@@ -47,10 +52,13 @@ function data({
   return {
     invoice: invoiceView({
       record,
-      booking: { held_since: heldSince, paid_at: paidAt },
-      slot,
+      booking: { held_since: heldSince, paid_at: paidAt, deposit_paid_at: depositPaidAt },
+      slot: withSlot ? slot : null,
       sessionTime: null,
       nowMs: Date.parse(ct("2026-10-22", "09:00")),
+      paymentPlan,
+      approved,
+      payments,
     }),
     ownerIds: ["firm-1"],
   };
@@ -58,6 +66,7 @@ function data({
 
 const mocks = vi.hoisted(() => ({
   isAdmin: { current: true },
+  payOnline: { current: false },
   syncInvoice: vi.fn(),
   payments: vi.fn(),
   sendEmail: vi.fn<
@@ -78,6 +87,7 @@ vi.mock("@/lib/requireAdmin", () => ({
 }));
 vi.mock("@/lib/invoiceData", () => ({ syncInvoice: mocks.syncInvoice }));
 vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: mocks.payments }));
+vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current }));
 vi.mock("@/lib/mail", async () => ({
   ...(await vi.importActual<typeof import("@/lib/mail")>("@/lib/mail")),
   sendEmail: mocks.sendEmail,
@@ -88,6 +98,7 @@ const { emailInvoice } = await import("@/lib/actions/adminInvoice");
 describe("emailInvoice", () => {
   beforeEach(() => {
     mocks.isAdmin.current = true;
+    mocks.payOnline.current = false;
     mocks.syncInvoice.mockReset();
     mocks.syncInvoice.mockResolvedValue(data());
     mocks.sendEmail.mockReset();
@@ -220,8 +231,92 @@ describe("emailInvoice", () => {
     expect(pdfHas("Visa ending in 4242")).toBe(false);
   });
 
-  it("doesn't look up payments for an unpaid invoice", async () => {
+  it("reads the payment rows for an unpaid invoice too, to say what's due now", async () => {
     await emailInvoice(CASE_ID);
-    expect(mocks.payments).not.toHaveBeenCalled();
+    expect(mocks.payments).toHaveBeenCalledWith(CASE_ID);
+  });
+
+  it("asks for the 30% deposit and lays out the schedule on the 30/70 plan", async () => {
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit" }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Payment schedule");
+    expect(html).toContain("30% deposit");
+    expect(html).toContain("$510.00");
+    expect(html).toContain("70% balance");
+    expect(html).toContain("$1,190.00");
+    expect(html).toContain("is due now");
+    expect(html).toContain("30% deposit due now");
+    expect(html).toContain("Invoice total $1,700.00");
+    expect(html).toContain("You can pay online");
+    // The section label is letter-spaced, so check the rows instead.
+    expect(pdfHas("30% deposit due now")).toBe(true);
+    expect(pdfHas("Invoice total $1,700.00")).toBe(true);
+    expect(pdfHas("30% deposit (due now)")).toBe(true);
+    expect(pdfHas("70% balance (due Thu, Oct 29, 11:59 PM CT)")).toBe(true);
+    expect(pdfHas("Received so far")).toBe(true);
+    expect(pdfHas("Remaining balance")).toBe(true);
+  });
+
+  it("says the deposit is due when the case is approved, and offers no online payment yet", async () => {
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit", approved: false }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Once your case is approved");
+    expect(html).toContain("30% deposit");
+    expect(html).toContain("due when approved");
+    expect(html).not.toContain("You can pay online");
+    expect(pdfHas("30% deposit (due when approved)")).toBe(true);
+  });
+
+  it("says what's left once the deposit is in", async () => {
+    mocks.syncInvoice.mockResolvedValue(
+      data({
+        paymentPlan: "deposit",
+        payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit" }],
+      })
+    );
+    mocks.payments.mockResolvedValue([{ status: "succeeded", amount_cents: 51000, payment_type: "deposit" }]);
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Your deposit is received");
+    expect(html).toContain("Remaining balance");
+    expect(html).toContain("$1,190.00");
+    expect(html).toContain("30% deposit");
+    expect(html).toContain("(received)");
+    expect(pdfHas("30% deposit (received)")).toBe(true);
+  });
+
+  it("counts a check deposit an admin recorded on the booking", async () => {
+    mocks.syncInvoice.mockResolvedValue(
+      data({ paymentPlan: "deposit", depositPaidAt: ct("2026-10-21", "16:00") })
+    );
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Your deposit is received");
+    expect(html).toContain("$1,190.00");
+  });
+
+  it("asks for the whole invoice on the pay-in-full plan, with no 30/70 schedule", async () => {
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full" }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Your invoice is ready to pay now");
+    expect(html).not.toContain("Payment schedule");
+    expect(html).not.toContain("30% deposit");
+    expect(html).toContain("$1,700.00");
+    expect(html).toContain("You can pay online");
+    expect(pdfHas("Payment due now")).toBe(true);
+  });
+
+  it("keeps the old one-payment wording for cases billed before installments", async () => {
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("Payment schedule");
+    expect(html).not.toContain("30% deposit");
+    expect(html).toContain("Please pay it by");
+    expect(pdfHas("30% deposit")).toBe(false);
   });
 });

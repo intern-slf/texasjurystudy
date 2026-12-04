@@ -4,8 +4,16 @@ import { headers } from "next/headers";
 import { requireRequestee } from "@/lib/requireRequestee";
 import { syncInvoice } from "@/lib/invoiceData";
 import { getInvoicePayments, moveInvoicePayment } from "@/lib/invoicePaymentData";
-import { CHECKOUT_INTEGRATION_ID, CHECKOUT_TTL_MINUTES, onlinePaymentBlock } from "@/lib/invoicePayment";
-import { getStripe, onlinePaymentEnabled } from "@/lib/stripe";
+import {
+  amountToPay,
+  CHECKOUT_INTEGRATION_ID,
+  CHECKOUT_TTL_MINUTES,
+  onlinePaymentBlock,
+  PAYMENT_KIND_LABEL,
+  STRIPE_MIN_CHARGE_CENTS,
+} from "@/lib/invoicePayment";
+import { isPaymentKind, type PaymentKind } from "@/lib/paymentSchedule";
+import { getStripe, onlinePaymentEnabled, stripeKeyIsLive } from "@/lib/stripe";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 
 // A firm's action, so it starts with requireRequestee(): as a server action it
@@ -50,8 +58,9 @@ const BLOCKED: Record<NonNullable<ReturnType<typeof onlinePaymentBlock>>, string
   void: "This invoice is void, so nothing is owed.",
   review: "We've received a payment for this invoice and are checking it. We'll be in touch.",
   processing: "A bank payment for this invoice is already on its way. It usually clears in 4 working days.",
-  not_scheduled: "You can pay once your focus group is scheduled.",
-  too_small: "This invoice is too small to pay online. Email us and we'll sort it out.",
+  not_scheduled: "You can pay the balance once your focus group has a date.",
+  too_small: "This payment is too small to pay online. Email us and we'll sort it out.",
+  not_due: "This part of the invoice isn't due yet.",
 };
 
 /**
@@ -65,10 +74,11 @@ const BLOCKED: Record<NonNullable<ReturnType<typeof onlinePaymentBlock>>, string
  * database holds it to that too (one open or processing row per case,
  * 20261121), so two clicks racing each other can't both open one.
  */
-export async function startInvoicePayment(caseId: string): Promise<Result> {
+export async function startInvoicePayment(caseId: string, kind: PaymentKind = "full"): Promise<Result> {
   const firmId = await requireRequestee();
   if (!onlinePaymentEnabled()) return fail("Online payment isn't available yet. Please pay by check.");
   if (typeof caseId !== "string" || !UUID_RE.test(caseId)) return fail("That invoice doesn't exist.");
+  if (!isPaymentKind(kind)) return fail("Pick which part of the invoice to pay.");
 
   let data;
   let payments;
@@ -83,8 +93,14 @@ export async function startInvoicePayment(caseId: string): Promise<Result> {
   const { invoice } = data;
   if (!invoice) return fail("This case has no invoice yet.");
 
-  const block = onlinePaymentBlock(invoice, payments);
+  const block = onlinePaymentBlock(invoice, payments, kind);
   if (block) return fail(BLOCKED[block]);
+  // For the balance/full amount, trust the invoice's own paid figure: it also
+  // includes a deposit an admin recorded as paid by check, which has no
+  // invoice_payments row for amountToPay to add up.
+  const computed = amountToPay(invoice, payments, kind);
+  const amountCents = kind === "deposit" ? computed : (invoice.remainingCents ?? computed);
+  if (amountCents < STRIPE_MIN_CHARGE_CENTS) return fail(BLOCKED.too_small);
 
   const stripe = getStripe();
   const back = await returnUrl();
@@ -95,7 +111,9 @@ export async function startInvoicePayment(caseId: string): Promise<Result> {
       // Reused only if it returns the firm to where it is now.
       if (
         session.status === "open" &&
-        session.amount_total === invoice.totalCents &&
+        session.amount_total === amountCents &&
+        session.metadata?.payment_type === kind &&
+        session.livemode === stripeKeyIsLive() &&
         session.cancel_url?.startsWith(`${back}/`) &&
         session.url
       ) {
@@ -116,7 +134,7 @@ export async function startInvoicePayment(caseId: string): Promise<Result> {
       .maybeSingle();
     if (invoiceError) throw new Error(`Couldn't read the invoice id: ${invoiceError.message}`);
 
-    const metadata = { case_id: caseId, invoice_number: invoice.number };
+    const metadata = { case_id: caseId, invoice_number: invoice.number, payment_type: kind };
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
       integration_identifier: CHECKOUT_INTEGRATION_ID,
@@ -125,9 +143,9 @@ export async function startInvoicePayment(caseId: string): Promise<Result> {
           quantity: 1,
           price_data: {
             currency: "usd",
-            unit_amount: invoice.totalCents,
+            unit_amount: amountCents,
             product_data: {
-              name: `Invoice ${invoice.number}`,
+              name: `Invoice ${invoice.number} — ${PAYMENT_KIND_LABEL[kind]}`,
               description: `Texas Jury Study focus group: ${invoice.caseTitle}`.slice(0, 500),
             },
           },
@@ -138,8 +156,8 @@ export async function startInvoicePayment(caseId: string): Promise<Result> {
       metadata,
       payment_intent_data: { metadata, description: `Invoice ${invoice.number}` },
       expires_at: Math.floor(Date.now() / 1000) + CHECKOUT_TTL_MINUTES * 60,
-      success_url: `${back}/invoice/${caseId}?payment=done`,
-      cancel_url: `${back}/invoice/${caseId}?payment=cancelled`,
+      success_url: `${back}/invoice/${caseId}?payment=done&kind=${kind}`,
+      cancel_url: `${back}/invoice/${caseId}?payment=cancelled&kind=${kind}`,
     });
     if (!session.url) throw new Error("Stripe returned a session with no URL");
 
@@ -147,7 +165,8 @@ export async function startInvoicePayment(caseId: string): Promise<Result> {
       case_id: caseId,
       invoice_id: (invoiceRow?.id as string | undefined) ?? null,
       stripe_checkout_session_id: session.id,
-      amount_cents: invoice.totalCents,
+      amount_cents: amountCents,
+      payment_type: kind,
       created_by: firmId,
       livemode: session.livemode,
     });

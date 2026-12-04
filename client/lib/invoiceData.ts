@@ -11,6 +11,7 @@ import {
   type InvoiceRecord,
   type InvoiceView,
 } from "@/lib/invoice";
+import type { PaymentLedgerRow } from "@/lib/paymentSchedule";
 
 /**
  * Keeps a case's invoice in public.invoices (20261023_invoices.sql) and reads
@@ -33,7 +34,7 @@ type CaseRow = InvoiceCase & {
 };
 
 const CASE_COLUMNS =
-  "id, title, filters, hours_requested, delivery_mode, admin_status, deleted_at, approved_at, user_id, requestee_id, " +
+  "id, title, filters, hours_requested, delivery_mode, admin_status, deleted_at, approved_at, payment_plan, user_id, requestee_id, " +
   "session_cases (start_time, end_time, sessions (session_date))";
 
 const INVOICE_COLUMNS =
@@ -54,7 +55,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   // The firm the case belongs to: requestee_id when set, else the creator.
   const firmId = theCase.requestee_id || theCase.user_id;
   // A discount that can't be read throws, rather than revising the invoice without it.
-  const [bookings, discount, { data: agreement }, { data: role }, { data: stored, error: invoiceError }] = await Promise.all([
+  const [bookings, discount, { data: agreement }, { data: role }, { data: stored, error: invoiceError }, { data: paymentRows, error: paymentsError }] = await Promise.all([
     getBookingsForCases([caseId]),
     getCaseDiscount(caseId),
     supabaseAdmin
@@ -64,8 +65,15 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
       .maybeSingle(),
     supabaseAdmin.from("roles").select("email").eq("user_id", firmId).maybeSingle(),
     supabaseAdmin.from("invoices").select(INVOICE_COLUMNS).eq("case_id", caseId).maybeSingle(),
+    // Read here rather than importing invoicePaymentData, which imports this
+    // module: the succeeded rows are what freeze an invoice after a deposit.
+    supabaseAdmin
+      .from("invoice_payments")
+      .select("amount_cents, status, payment_type")
+      .eq("case_id", caseId),
   ]);
   if (invoiceError) throw new Error(`Couldn't read the invoice: ${invoiceError.message}`);
+  if (paymentsError) throw new Error(`Couldn't read the case's payments: ${paymentsError.message}`);
 
   const booking = bookings.get(caseId) ?? null;
   const slot = booking?.slot ?? null;
@@ -84,7 +92,12 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   let record = (stored as InvoiceRecord | null) ?? null;
   const nowIso = new Date(nowMs).toISOString();
 
-  switch (planInvoice({ record, content, theCase, booking })) {
+  const payments = (paymentRows ?? []) as Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type">[];
+  const paymentMade =
+    !!booking?.deposit_paid_at || payments.some((p) => p.status === "succeeded");
+  const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+
+  switch (planInvoice({ record, content, theCase, booking, paymentMade })) {
     case "issue": {
       const { data: issued, error: issueError } = await supabaseAdmin
         .rpc("issue_invoice", {
@@ -113,7 +126,18 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   }
 
   return {
-    invoice: record ? invoiceView({ record, booking, slot, sessionTime, nowMs }) : null,
+    invoice: record
+      ? invoiceView({
+          record,
+          booking,
+          slot,
+          sessionTime,
+          nowMs,
+          paymentPlan: theCase.payment_plan ?? "scheduled",
+          approved,
+          payments,
+        })
+      : null,
     ownerIds: [theCase.user_id, theCase.requestee_id].filter((id): id is string => !!id),
   };
 }
@@ -130,10 +154,30 @@ async function updateInvoice(id: string, changes: Partial<InvoiceRecord>): Promi
  * action has already done its job, so a failure is only logged; the invoice
  * page catches up the next time it's opened.
  */
-export async function syncInvoiceQuietly(caseId: string): Promise<void> {
+export async function syncInvoiceQuietly(caseId: string): Promise<InvoiceData | null> {
   try {
-    await syncInvoice(caseId);
+    return await syncInvoice(caseId);
   } catch (err) {
     console.error("[syncInvoice] couldn't bring the invoice up to date:", err);
+    return null;
   }
+}
+
+/**
+ * For the firm's dashboard: each case's kept invoice total, so a payment badge
+ * can show the 30% deposit without rebuilding the invoice. Throws when the
+ * read fails; a caller that only needs the badge can log and carry on.
+ */
+export async function getInvoiceTotalsForCases(caseIds: string[]): Promise<Map<string, number>> {
+  const totals = new Map<string, number>();
+  if (!caseIds.length) return totals;
+  const { data, error } = await supabaseAdmin
+    .from("invoices")
+    .select("case_id, total_cents")
+    .in("case_id", caseIds);
+  if (error) throw new Error(`Couldn't read the cases' invoices: ${error.message}`);
+  for (const row of (data ?? []) as { case_id: string | null; total_cents: number }[]) {
+    if (row.case_id) totals.set(row.case_id, row.total_cents);
+  }
+  return totals;
 }

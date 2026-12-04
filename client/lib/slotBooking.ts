@@ -35,6 +35,10 @@ export type SlotBookingRow = {
   booked_by: string | null;
   held_since: string | null;
   paid_at: string | null;
+  /** A deposit an admin recorded as a check, on the 30/70 plan (20261203). */
+  deposit_paid_at?: string | null;
+  /** Who recorded it; null when the deposit came online through Stripe. */
+  deposit_paid_by?: string | null;
 };
 
 /** open: nobody holds it. overdue: held, unpaid, and the end of its day has gone by. */
@@ -56,6 +60,12 @@ export type BookingView = {
   warnings: string[];
   /** Approved (or submitted), so it can go into a session. */
   approved: boolean;
+  /** The firm's payment schedule (20261203); old cases are one payment. */
+  paymentPlan?: "deposit" | "full" | "scheduled";
+  /** The 30% deposit has arrived, by check or online. */
+  depositPaid?: boolean;
+  /** The admin who recorded a check deposit; null for an online deposit. */
+  depositPaidBy?: string | null;
   /** The session the case is in, once one is built; the Time Slots page fills it in. */
   session?: {
     id: string;

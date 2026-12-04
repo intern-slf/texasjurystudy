@@ -1,6 +1,7 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type RGB } from "pdf-lib";
 import {
   INVOICE_STATUS_LABEL,
+  invoiceAmountDueNow,
   invoiceCheckPayable,
   invoiceFooterNote,
   invoiceTotalLabel,
@@ -248,9 +249,25 @@ export async function renderInvoicePdf(invoice: InvoiceView, paidWith: string | 
     pen.text(paidWith, RIGHT, right, { size: 10, color: C.slate600, align: "right" });
     right += 15;
   }
-  if (!paid && invoice.dueAt) {
-    pen.text(`Due ${formatDeadline(invoice.dueAt)}`, RIGHT, right, { size: 10, color: C.slate600, align: "right" });
-    right += 15;
+  if (!paid) {
+    const dueLine =
+      invoice.paymentPlan === "deposit"
+        ? invoice.depositPaid
+          ? invoice.dueAt
+            ? `Balance due ${formatDeadline(invoice.dueAt)}`
+            : null
+          : invoice.approved
+            ? "Deposit due now"
+            : null
+        : invoice.paymentPlan === "full" && invoice.approved
+          ? "Payment due now"
+          : invoice.dueAt
+            ? `Due ${formatDeadline(invoice.dueAt)}`
+            : null;
+    if (dueLine) {
+      pen.text(dueLine, RIGHT, right, { size: 10, color: C.slate600, align: "right" });
+      right += 15;
+    }
   }
 
   top = Math.max(left, right) + 10;
@@ -290,17 +307,62 @@ export async function renderInvoicePdf(invoice: InvoiceView, paidWith: string | 
     pen.line(MARGIN, RIGHT, top, C.slate200);
   }
 
-  /* TOTAL, then where to mail a check, kept on one page together */
+  /* PAYMENT SCHEDULE, then the total and where to mail a check, kept together. */
   const checks = invoiceCheckPayable(invoice);
   const checksHeight = checks ? 30 + 17 + checks.addressLines.length * 14 : 0;
-  if (top + 24 + 56 + checksHeight > FOOTER_TOP - 16) {
+  const schedule = invoice.paymentPlan === "deposit";
+  const scheduleRows = schedule ? 4 : 0;
+  const scheduleHeight = schedule ? 24 + scheduleRows * 18 + 16 : 0;
+  if (top + 24 + scheduleHeight + 56 + checksHeight > FOOTER_TOP - 16) {
     pen = new Pen(doc.addPage([PAGE_W, PAGE_H]), fonts);
     top = MARGIN;
   }
   top += 24;
+  if (schedule) {
+    pen.text("PAYMENT SCHEDULE", MARGIN, top, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
+    let y = top + 20;
+    const rows: Array<[string, string]> = [
+      [
+        `30% deposit (${invoice.depositPaid ? "received" : invoice.approved ? "due now" : "due when approved"})`,
+        formatCents(invoice.depositCents),
+      ],
+      [
+        `70% balance (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
+        formatCents(invoice.balanceCents),
+      ],
+      ["Received so far", formatCents(invoice.paidCents)],
+      ["Remaining balance", formatCents(invoice.remainingCents)],
+    ];
+    for (const [label, value] of rows) {
+      pen.text(label, MARGIN, y, { size: 10, color: C.slate700 });
+      pen.text(value, RIGHT, y, { size: 10, font: bold, color: C.slate800, align: "right" });
+      y += 18;
+    }
+    top = y - 18 + 16;
+  }
+  const partlyPaid = schedule && !paid && (invoice.depositPaid || invoice.paidCents > 0);
+  const depositDueNow = schedule && !paid && invoice.approved && !invoice.depositPaid && invoice.paidCents === 0;
+  const amountDueNow = invoiceAmountDueNow(invoice);
   pen.rect(MARGIN, top, RIGHT - MARGIN, 56, C.navy50, 10);
-  pen.text(invoiceTotalLabel(invoice.status), MARGIN + 22, top + 32, { size: 12, font: bold, color: C.navy });
-  const total = formatCents(invoice.totalCents);
+  pen.text(
+    depositDueNow ? "30% deposit due now" : partlyPaid ? "Remaining balance" : invoiceTotalLabel(invoice),
+    MARGIN + 22,
+    top + 32,
+    {
+      size: 12,
+      font: bold,
+      color: C.navy,
+    }
+  );
+  const total = formatCents(amountDueNow);
+  if (amountDueNow !== invoice.totalCents) {
+    pen.text(`Invoice total ${formatCents(invoice.totalCents)}`, RIGHT - 22, top + 14, {
+      size: 9,
+      color: C.navy,
+      align: "right",
+      opacity: 0.75,
+    });
+  }
   const totalWidth = pen.text(total, RIGHT - 22, top + 36, {
     size: 22,
     font: bold,

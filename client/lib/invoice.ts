@@ -13,6 +13,11 @@ import { OFFLINE_VENUE } from "@/lib/constants/offline-catchment";
 import type { CaseSessionTime } from "@/lib/case/caseSessionTime";
 import type { CaseFilters } from "@/lib/filter-utils";
 import { discountLabel } from "@/lib/promoCode";
+import {
+  summarizePayments,
+  type PaymentLedgerRow,
+  type PaymentPlan,
+} from "@/lib/paymentSchedule";
 
 /**
  * The invoice a law firm gets for a case (app/invoice/[caseId]), kept in
@@ -30,8 +35,9 @@ import { discountLabel } from "@/lib/promoCode";
  * voided. Its number and issue date never change.
  *
  * Payment is only asked for once the case is scheduled (a held slot or a
- * session), and is due by the end of that day (paymentDueAt). Until then the
- * invoice has no due date, and no way to pay is offered.
+ * session), and is due by the end of that day (paymentDueAt). On the 30/70
+ * plan the deposit is due as soon as the case is approved; the balance keeps
+ * that focus-group-day deadline.
  */
 
 export type InvoiceCase = {
@@ -43,6 +49,8 @@ export type InvoiceCase = {
   admin_status: string | null;
   deleted_at: string | null;
   approved_at: string | null;
+  /** Missing on old test fixtures and rows before 20261203: the old one-payment flow. */
+  payment_plan?: PaymentPlan;
 };
 
 export type InvoiceLine = {
@@ -88,9 +96,28 @@ export type InvoiceView = {
   billedTo: { name: string; email: string | null };
   lines: InvoiceLine[];
   totalCents: number;
+  /** The case is approved, so a deposit/full payment is due. */
+  approved: boolean;
+  /** Which payment schedule the firm chose for this case. */
+  paymentPlan: PaymentPlan;
+  /** 30% of the invoice, due once the case is approved. */
+  depositCents: number;
+  /** The 70% balance, due on the day of the focus group. */
+  balanceCents: number;
+  /** Money received so far (succeeded online payments and a check deposit). */
+  paidCents: number;
+  /** The deposit has been received, online or by check. */
+  depositPaid: boolean;
+  /** What's left to pay on the invoice. */
+  remainingCents: number;
+  /** A bank payment clearing, or a payment held for review. */
+  underway: "processing" | "review" | null;
 };
 
-type Booking = Pick<SlotBookingRow, "held_since" | "paid_at">;
+type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
+  /** A deposit paid by check, recorded by an admin. */
+  deposit_paid_at?: string | null;
+};
 
 const DATE_WITH_YEAR: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
 
@@ -102,14 +129,62 @@ export const INVOICE_STATUS_LABEL: Record<InvoiceStatus, string> = {
 };
 
 /** What the total is called, by where payment stands. Shared by the page and the PDF. */
-export function invoiceTotalLabel(status: InvoiceStatus): string {
-  return status === "paid" ? "Total paid" : status === "void" ? "Total (void)" : "Amount due";
+export function invoiceTotalLabel(
+  invoice: Pick<InvoiceView, "status"> & Partial<Pick<InvoiceView, "depositPaid" | "paidCents">>
+): string {
+  if (invoice.status === "paid") return "Total paid";
+  if (invoice.status === "void") return "Total (void)";
+  if (invoice.depositPaid || (invoice.paidCents ?? 0) > 0) return "Invoice total";
+  return "Amount due";
+}
+
+/**
+ * The amount the invoice asks for now: the deposit on the 30/70 plan before it
+ * has arrived, the remaining balance after a payment, or the whole invoice.
+ * Shared by the page, the email and the PDF so they all ask for the same money.
+ */
+export function invoiceAmountDueNow(
+  invoice: Pick<
+    InvoiceView,
+    "status" | "approved" | "paymentPlan" | "totalCents" | "depositCents" | "depositPaid" | "paidCents" | "remainingCents"
+  >
+): number {
+  if (invoice.status === "paid" || invoice.status === "void") return invoice.totalCents;
+  if (invoice.paymentPlan === "deposit") {
+    if (invoice.depositPaid || invoice.paidCents > 0) return invoice.remainingCents;
+    if (invoice.approved) return invoice.depositCents;
+  }
+  return invoice.totalCents;
 }
 
 /** The line at the foot of the invoice: where payment stands, and who to ask. Shared by the page and the PDF. */
-export function invoiceFooterNote(invoice: Pick<InvoiceView, "status" | "dueAt">): string {
+export function invoiceFooterNote(
+  invoice: Pick<
+    InvoiceView,
+    "status" | "dueAt" | "approved" | "paymentPlan" | "depositCents" | "balanceCents" | "depositPaid" | "remainingCents"
+  >
+): string {
   if (invoice.status === "paid") return "This invoice has been paid in full — thank you.";
   if (invoice.status === "void") return `This invoice has been voided — nothing is owed. Questions? Email ${SUPPORT_EMAIL}.`;
+  if (invoice.paymentPlan === "deposit") {
+    const deposit = formatCents(invoice.depositCents);
+    const balance = formatCents(invoice.balanceCents);
+    const remaining = formatCents(invoice.remainingCents);
+    if (invoice.depositPaid) {
+      return invoice.dueAt
+        ? `Deposit received. The remaining ${remaining} is due by ${formatDeadline(invoice.dueAt)}. Questions? Email ${SUPPORT_EMAIL}.`
+        : `Deposit received. The remaining ${remaining} is due on the day of your focus group. Questions? Email ${SUPPORT_EMAIL}.`;
+    }
+    if (!invoice.approved) {
+      return `Once approved, 30% (${deposit}) is due; the remaining ${balance} is due on the day of your focus group. Questions? Email ${SUPPORT_EMAIL}.`;
+    }
+    return `Your 30% deposit (${deposit}) is due now; the remaining ${balance} is due on the day of your focus group. Questions? Email ${SUPPORT_EMAIL}.`;
+  }
+  if (invoice.paymentPlan === "full") {
+    return invoice.approved
+      ? `Your invoice is ready to pay now. Questions? Email ${SUPPORT_EMAIL}.`
+      : `Once your case is approved, your invoice is due. Questions? Email ${SUPPORT_EMAIL}.`;
+  }
   if (invoice.status === "overdue" && invoice.dueAt) {
     return `Payment was due ${formatDeadline(invoice.dueAt)}. Questions? Email ${SUPPORT_EMAIL}.`;
   }
@@ -122,14 +197,29 @@ export function invoiceFooterNote(invoice: Pick<InvoiceView, "status" | "dueAt">
 
 /**
  * Who a check is made out to and where to mail it, the street and the city a
- * line each, while payment is asked for. Null once paid or void, before the
- * case is scheduled, or with no MAILING_ADDRESS. Shared by the page, the PDF
- * and the email.
+ * line each, while payment is asked for. Null once paid or void, before payment
+ * is due, or with no MAILING_ADDRESS. Shared by the page, the PDF and the email.
+ *
+ * On the 30/70 plan a check is for the installment due now: the deposit once
+ * the case is approved, then the balance once the focus group has a day.
+ * Existing full-plan invoices keep their old rule: once a due date exists.
  */
 export function invoiceCheckPayable(
-  invoice: Pick<InvoiceView, "status" | "dueAt">
+  invoice: Pick<InvoiceView, "status" | "dueAt"> &
+    Partial<Pick<InvoiceView, "approved" | "paymentPlan" | "depositPaid">>
 ): { payee: string; addressLines: string[] } | null {
-  if (invoice.status === "paid" || invoice.status === "void" || !invoice.dueAt || !MAILING_ADDRESS) return null;
+  if (invoice.status === "paid" || invoice.status === "void" || !MAILING_ADDRESS) return null;
+  if (invoice.paymentPlan === "deposit") {
+    if (!invoice.approved) return null;
+    // A check is for the installment due now: the deposit once approved, then
+    // the balance once the focus group has its day.
+    if (invoice.depositPaid && !invoice.dueAt) return null;
+  } else if (invoice.paymentPlan === "full") {
+    if (!invoice.approved) return null;
+  } else if (!invoice.dueAt) {
+    // The old one-payment flow: a check was only asked for once scheduled.
+    return null;
+  }
   // "402 Simonton St, Conroe, TX 77301" splits at its first comma.
   const comma = MAILING_ADDRESS.indexOf(", ");
   const addressLines = comma < 0 ? [MAILING_ADDRESS] : [MAILING_ADDRESS.slice(0, comma), MAILING_ADDRESS.slice(comma + 2)];
@@ -256,14 +346,17 @@ export function planInvoice({
   content,
   theCase,
   booking,
+  paymentMade = false,
 }: {
   record: Pick<InvoiceRecord, keyof InvoiceContent | "voided_at"> | null;
   content: InvoiceContent;
   theCase: Pick<InvoiceCase, "admin_status" | "deleted_at">;
   booking: Booking | null;
+  /** A succeeded payment or a check deposit: revisions would break it. */
+  paymentMade?: boolean;
 }): "issue" | "revise" | "void" | "none" {
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
-  if (booking?.paid_at) return "none";
+  if (booking?.paid_at || paymentMade) return "none";
   if (record.voided_at) return isInvoiceable(theCase, booking) ? "revise" : "none";
   if (isCancelled(theCase)) return "void";
   return sameContent(record, content) ? "none" : "revise";
@@ -276,15 +369,22 @@ export function invoiceView({
   slot,
   sessionTime,
   nowMs,
+  paymentPlan = "scheduled",
+  approved = true,
+  payments = [],
 }: {
   record: InvoiceRecord;
   booking: Booking | null;
   slot: Pick<TimeSlot, "starts_at"> | null;
   sessionTime: Pick<CaseSessionTime, "sessionDate"> | null;
   nowMs: number;
+  paymentPlan?: PaymentPlan;
+  approved?: boolean;
+  payments?: Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type">[];
 }): InvoiceView {
   const paidAt = booking?.paid_at ?? null;
   const due = !paidAt && !record.voided_at ? paymentDueAt({ slot, sessionDate: sessionTime?.sessionDate }) : null;
+  const summary = summarizePayments(record.total_cents, payments, !!booking?.deposit_paid_at);
 
   let status: InvoiceStatus;
   if (paidAt) status = "paid";
@@ -301,5 +401,13 @@ export function invoiceView({
     billedTo: { name: firmLabel(record.billed_to_name, record.billed_to_email), email: record.billed_to_email },
     lines: record.lines,
     totalCents: record.total_cents,
+    approved,
+    paymentPlan,
+    depositCents: summary.depositCents,
+    balanceCents: summary.balanceCents,
+    paidCents: summary.paidCents,
+    depositPaid: summary.depositPaid,
+    remainingCents: summary.remainingCents,
+    underway: summary.underway,
   };
 }
