@@ -681,7 +681,65 @@ describe("applyCheckoutEvent", () => {
     expect(db.rows("requestee_slot_bookings")[0].paid_at).toBeNull();
   });
 
-  it("sends a second deposit for review when the deposit was already recorded", async () => {
+  it("finishes a retried deposit whose marker its first delivery wrote before dying", async () => {
+    db.reset({
+      invoice_payments: [payment({ amount_cents: 45000, payment_type: "deposit" })],
+      requestee_slot_bookings: [
+        {
+          case_id: CASE_ID,
+          slot_id: "slot-1",
+          held_since: "x",
+          paid_at: null,
+          deposit_paid_at: "2026-11-19T12:00:00.000Z",
+          deposit_paid_by: null,
+        },
+      ],
+    });
+    // The marker reads as a check deposit to the invoice, which has no payment row yet.
+    mocks.syncInvoice.mockResolvedValue(invoiceData({ paymentPlan: "deposit", paidCents: 45000, depositPaid: true }));
+
+    expect(
+      await apply("checkout.session.completed", {
+        payment_status: "paid",
+        amount_total: 45000,
+        payment_intent: "pi_1",
+        metadata: { case_id: CASE_ID, payment_type: "deposit" },
+      })
+    ).toBe("deposit paid");
+    expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "succeeded", amount_cents: 45000 });
+    expect(db.rows("requestee_slot_bookings")[0]).toMatchObject({
+      deposit_paid_at: "2026-11-19T12:00:00.000Z",
+      deposit_paid_by: null,
+    });
+  });
+
+it("sends an online deposit for review when a check deposit is already recorded", async () => {
+    db.reset({
+      invoice_payments: [payment({ amount_cents: 45000, payment_type: "deposit" })],
+      requestee_slot_bookings: [
+        {
+          case_id: CASE_ID,
+          slot_id: "slot-1",
+          held_since: "x",
+          paid_at: null,
+          deposit_paid_at: "2026-11-19T12:00:00.000Z",
+          deposit_paid_by: "admin-1",
+        },
+      ],
+    });
+    mocks.syncInvoice.mockResolvedValue(invoiceData({ paymentPlan: "deposit", paidCents: 45000, depositPaid: true }));
+
+    expect(
+      await apply("checkout.session.completed", {
+        payment_status: "paid",
+        amount_total: 45000,
+        metadata: { case_id: CASE_ID, payment_type: "deposit" },
+      })
+    ).toBe("review (deposit_already_paid)");
+    expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "review" });
+  });
+
+it("sends a second deposit for review when the deposit was already recorded", async () => {
     db.reset({
       invoice_payments: [payment({ amount_cents: 45000, payment_type: "deposit" })],
       requestee_slot_bookings: [

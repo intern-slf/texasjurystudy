@@ -316,7 +316,25 @@ export async function applyCheckoutEvent(event: Stripe.Event): Promise<string> {
       : 0;
     // The invoice's own figure also includes a deposit an admin recorded as
     // paid by check, which has no payment row to add up.
-    const paidBefore = Math.max(alreadyPaidCents, invoice?.paidCents ?? 0);
+    let paidBefore = Math.max(alreadyPaidCents, invoice?.paidCents ?? 0);
+    if (kind === "deposit" && payment.case_id) {
+      const { data: booking, error: bookingError } = await supabaseAdmin
+        .from("requestee_slot_bookings")
+        .select("deposit_paid_at, deposit_paid_by")
+        .eq("case_id", payment.case_id)
+        .maybeSingle();
+      if (bookingError) throw new Error(`Couldn't read the booking: ${bookingError.message}`);
+      // A retry of this same event finds the deposit marker its first delivery
+      // wrote, which syncInvoice counts as a deposit; don't treat it as money
+      // already received or the only deposit goes to review.
+      if (
+        booking?.deposit_paid_by === null &&
+        booking.deposit_paid_at != null &&
+        Date.parse(booking.deposit_paid_at) === Date.parse(paidAt)
+      ) {
+        paidBefore = alreadyPaidCents;
+      }
+    }
     const verdict = settleOutcome(invoice, charged, paidAt, kind, paidBefore);
 
     if (verdict !== "pay" && verdict !== "deposit") {
