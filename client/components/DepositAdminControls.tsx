@@ -3,10 +3,12 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { markDepositPaid, markDepositUnpaid } from "@/lib/actions/adminSlotBooking";
+import { markBookingPaid, markDepositPaid, markDepositUnpaid } from "@/lib/actions/adminSlotBooking";
 
 type Props = {
   caseId: string;
+  /** The case is on the 30/70 plan, so a check deposit can be recorded / undone. */
+  depositPlan: boolean;
   /** The 30% deposit has arrived, by check or online. */
   depositPaid: boolean;
   /** The admin who recorded a check deposit; null for an online deposit. */
@@ -16,11 +18,12 @@ type Props = {
 };
 
 /**
- * Mark a check deposit paid / undo it, for a case on the 30/70 plan. Shared by
- * the booked slot's controls and the case page's no-slot panel (an offline case
- * never books, but its deposit is due at approval all the same).
+ * Mark a case paid in full, and for a case on the 30/70 plan mark a check
+ * deposit paid / undo it. Shared by the booked slot's controls and the case
+ * page's no-slot panel (an in-person case never books, but its payment is due
+ * at approval all the same).
  */
-export default function DepositAdminControls({ caseId, depositPaid, depositPaidBy, paid }: Props) {
+export default function DepositAdminControls({ caseId, depositPlan, depositPaid, depositPaidBy, paid }: Props) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [message, setMessage] = useState<{ tone: "error" | "warning"; text: string } | null>(null);
@@ -43,38 +46,50 @@ export default function DepositAdminControls({ caseId, depositPaid, depositPaidB
     });
   }
 
-  // A paid case's deposit is part of the payment, not a separate check to undo.
-  if (paid) return null;
+  // A paid case has nothing left to record or undo; the paid mark covers the
+  // deposit too.
+  if (paid) return <span className="text-xs font-medium text-green-700">Paid in full</span>;
 
   return (
     <>
-      {depositPaid ? (
-        depositPaidBy ? (
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={pending}
+        onClick={() => run(() => markBookingPaid(caseId))}
+      >
+        Mark paid in full
+      </Button>
+
+      {depositPlan &&
+        (depositPaid ? (
+          depositPaidBy ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={pending}
+              onClick={() => run(() => markDepositUnpaid(caseId))}
+            >
+              Undo deposit
+            </Button>
+          ) : (
+            // Paid through Stripe: the payment row is the record, so there
+            // is no check entry for an admin to undo.
+            <span className="text-xs font-medium text-green-700">Deposit paid online</span>
+          )
+        ) : (
           <Button
             type="button"
             size="sm"
             variant="outline"
             disabled={pending}
-            onClick={() => run(() => markDepositUnpaid(caseId))}
+            onClick={() => run(() => markDepositPaid(caseId))}
           >
-            Undo deposit
+            Mark deposit paid
           </Button>
-        ) : (
-          // Paid through Stripe: the payment row is the record, so there
-          // is no check entry for an admin to undo.
-          <span className="text-xs font-medium text-green-700">Deposit paid online</span>
-        )
-      ) : (
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={pending}
-          onClick={() => run(() => markDepositPaid(caseId))}
-        >
-          Mark deposit paid
-        </Button>
-      )}
+        ))}
 
       {message && (
         <p

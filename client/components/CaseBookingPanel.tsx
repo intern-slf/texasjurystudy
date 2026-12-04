@@ -90,16 +90,17 @@ export default async function CaseBookingPanel({ caseId }: { caseId: string }) {
   const record = records.get(caseId);
   const slot = record?.slot ?? null;
 
-  // The deposit is due at approval, before a time is booked, and an offline
-  // case never books: an approved case with no slot still needs its check
-  // recorded. A slot-less booking row holds it once it is.
+  // Payment is due at approval, before a time is booked, and an in-person case
+  // never books: an approved case with no slot still needs its check recorded.
+  // A slot-less booking row holds it once it is.
   const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
   const rejectedOrArchived =
     theCase.admin_status === "rejected" || !!theCase.deleted_at || theCase.status !== "current";
   const depositControls =
-    !slot && approved && !rejectedOrArchived && theCase.payment_plan === "deposit" ? (
+    !slot && approved && !rejectedOrArchived ? (
       <DepositAdminControls
         caseId={caseId}
+        depositPlan={theCase.payment_plan === "deposit"}
         depositPaid={depositMarkerCounts(record)}
         depositPaidBy={record?.deposit_paid_by ?? null}
         paid={!!record?.paid_at}

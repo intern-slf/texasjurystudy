@@ -175,6 +175,66 @@ describe("payment", () => {
     await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
   });
 
+  it("marks an approved case with no booking paid, on a slot-less row", async () => {
+    seed(null);
+    db.rows("cases").find((c) => c.id === CASE)!.admin_status = "approved";
+    await expect(actions.markBookingPaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ paid_at: NOW, paid_by: ADMIN });
+    expect(bookingOf(CASE)!.slot_id ?? null).toBeNull();
+    // A payment page the firm left open can't be paid as well.
+    expect(closeOpenPayments).toHaveBeenCalledWith(CASE);
+    // Only once: the second call finds the paid row.
+    await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
+    // A slot booked afterwards keeps the payment.
+    await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ slot_id: SLOT_B, paid_at: NOW, paid_by: ADMIN });
+  });
+
+  it("marks an in-person case with no booking paid", async () => {
+    seed(null);
+    const offline = db.rows("cases").find((c) => c.id === OFFLINE_CASE)!;
+    offline.admin_status = "approved";
+    offline.payment_plan = "deposit";
+    await expect(actions.markBookingPaid(OFFLINE_CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(OFFLINE_CASE)).toMatchObject({ paid_at: NOW, paid_by: ADMIN });
+    expect(bookingOf(OFFLINE_CASE)!.slot_id ?? null).toBeNull();
+    expect(bookingOf(OFFLINE_CASE)!.deposit_paid_at ?? null).toBeNull();
+  });
+
+  it("won't mark a case with no booking paid while an online payment is on its way", async () => {
+    seed(null);
+    db.rows("cases").find((c) => c.id === CASE)!.admin_status = "approved";
+    closeOpenPayments.mockResolvedValueOnce("in_flight");
+    await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("already on its way"),
+    });
+    expect(bookingOf(CASE)).toBeUndefined();
+    expect(db.writes.filter((w) => w.op === "insert")).toEqual([]);
+  });
+
+  it("won't mark a case with no booking paid unless it's approved and current", async () => {
+    for (const extra of [
+      {},
+      { admin_status: "approved", status: "archived" },
+      { admin_status: "approved", deleted_at: NOW },
+      { admin_status: "rejected" },
+    ]) {
+      seed(null);
+      Object.assign(db.rows("cases").find((c) => c.id === CASE)!, extra);
+      await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
+      expect(bookingOf(CASE)).toBeUndefined();
+    }
+    expect(db.writes.filter((w) => w.op === "insert")).toEqual([]);
+  });
+
+  it("leaves an existing paid booking alone and adds no slot-less row", async () => {
+    seed({ held_since: HELD_RECENTLY, paid_at: NOW, paid_by: ADMIN });
+    await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
+    expect(db.rows("requestee_slot_bookings").filter((b) => b.case_id === CASE)).toHaveLength(1);
+    expect(db.writes.filter((w) => w.op === "insert")).toEqual([]);
+  });
+
   it("marks it unpaid again", async () => {
     seed({ held_since: HELD_RECENTLY, paid_at: NOW, paid_by: ADMIN });
     await expect(actions.markBookingUnpaid(CASE)).resolves.toEqual({ ok: true });

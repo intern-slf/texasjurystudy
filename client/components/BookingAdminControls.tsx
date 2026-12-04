@@ -85,6 +85,7 @@ export default function BookingAdminControls({ booking, openSlots, openSlotsUnav
         {booking.paymentPlan === "deposit" && (
           <DepositAdminControls
             caseId={booking.caseId}
+            depositPlan={booking.paymentPlan === "deposit"}
             depositPaid={!!booking.depositPaid}
             depositPaidBy={booking.depositPaidBy ?? null}
             paid={booking.state === "paid"}

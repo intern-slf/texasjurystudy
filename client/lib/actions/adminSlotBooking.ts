@@ -142,9 +142,10 @@ export async function markBookingPaid(caseId: string): Promise<Result> {
 
   const supabase = await createClient();
   const now = new Date().toISOString();
+  const paidMark = { paid_at: now, paid_by: adminId, updated_at: now };
   const { data, error } = await supabase
     .from("requestee_slot_bookings")
-    .update({ paid_at: now, paid_by: adminId, updated_at: now })
+    .update(paidMark)
     .eq("case_id", caseId)
     .is("paid_at", null)
     .select("case_id");
@@ -153,13 +154,71 @@ export async function markBookingPaid(caseId: string): Promise<Result> {
     console.error("[markBookingPaid] update failed:", error);
     return fail("Couldn't mark it paid. Try again.");
   }
-  if (!data?.length) return fail("Nothing changed. Refresh the page: it may already be marked paid.");
+  if (data?.length) {
+    // A payment page the firm left open can't be paid now that it's settled.
+    await closeOpenPaymentsQuietly(caseId);
 
-  // A payment page the firm left open can't be paid now that it's settled.
-  await closeOpenPaymentsQuietly(caseId);
+    revalidateBooking(caseId);
+    return { ok: true };
+  }
 
-  revalidateBooking(caseId);
-  return { ok: true };
+  // No booking to update. If the case has one, it is already paid: same answer
+  // as before. Otherwise an in-person case never books, and an approved case
+  // can pay before picking a time: record it on a slot-less row of its own, as
+  // markDepositPaid does for the deposit.
+  const booking = (await getBookingsForCases([caseId])).get(caseId);
+  if (booking) return fail("Nothing changed. Refresh the page: it may already be marked paid.");
+
+  const theCase = await loadCase(caseId);
+  if (!theCase) return fail("That booking doesn't exist.");
+  const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+  const rejectedOrArchived =
+    theCase.admin_status === "rejected" || !!theCase.deleted_at || theCase.status !== "current";
+  if (!approved || rejectedOrArchived) {
+    return fail("This case isn't approved, so it can't be marked paid.");
+  }
+
+  // A payment page the firm left open can't be paid now that a check is in
+  // hand. If money is already on its way, wait for it instead of taking both.
+  let closed: "clear" | "in_flight";
+  try {
+    closed = await closeOpenPayments(caseId);
+  } catch (err) {
+    console.error("[markBookingPaid] couldn't check open payments:", err);
+    return fail("Couldn't check for online payments. Try again.");
+  }
+  if (closed === "in_flight") {
+    return fail("A payment is already on its way for this case. Wait for it to clear before recording a check.");
+  }
+
+  const insert = await supabase
+    .from("requestee_slot_bookings")
+    .insert({ case_id: caseId, ...paidMark })
+    .select("case_id");
+  if (!insert.error && insert.data?.length) {
+    revalidateBooking(caseId);
+    return { ok: true };
+  }
+  // A booking appeared in between (the firm took a time just now): mark that one.
+  if (insert.error?.code === "23505") {
+    const { data: retried, error: retryError } = await supabase
+      .from("requestee_slot_bookings")
+      .update(paidMark)
+      .eq("case_id", caseId)
+      .is("paid_at", null)
+      .select("case_id");
+    if (retryError) {
+      console.error("[markBookingPaid] retry failed:", retryError);
+      return fail("Couldn't mark it paid. Try again.");
+    }
+    if (retried?.length) {
+      revalidateBooking(caseId);
+      return { ok: true };
+    }
+    return fail("Nothing changed. Refresh the page: it may already be marked paid.");
+  }
+  console.error("[markBookingPaid] insert failed:", insert.error);
+  return fail("Couldn't mark it paid. Try again.");
 }
 
 export async function markBookingUnpaid(caseId: string): Promise<Result> {
