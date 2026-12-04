@@ -8,7 +8,7 @@ import { TIME_SLOTS_PATH, describeSlot, type TimeSlot } from "@/lib/requesteeTim
 import { firmLabel, formatDeadline, isSlotFullError, paymentDueAt } from "@/lib/slotBooking";
 import { getBookingsForCases } from "@/lib/slotBookingData";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
-import { closeOpenPaymentsQuietly } from "@/lib/invoicePaymentData";
+import { closeOpenPayments, closeOpenPaymentsQuietly } from "@/lib/invoicePaymentData";
 import {
   sendSlotHeldEmail,
   sendSlotMovedEmail,
@@ -198,6 +198,20 @@ export async function markDepositPaid(caseId: string): Promise<Result> {
 
   const supabase = await createClient();
   const now = new Date().toISOString();
+
+  // A payment page the firm left open can't be paid now that a check is in
+  // hand. If money is already on its way, wait for it instead of taking both.
+  let closed: "clear" | "in_flight";
+  try {
+    closed = await closeOpenPayments(caseId);
+  } catch (err) {
+    console.error("[markDepositPaid] couldn't check open payments:", err);
+    return fail("Couldn't check for online payments. Try again.");
+  }
+  if (closed === "in_flight") {
+    return fail("A payment is already on its way for this case. Wait for it to clear before recording a check.");
+  }
+
   const { data, error } = await supabase
     .from("requestee_slot_bookings")
     .update({ deposit_paid_at: now, deposit_paid_by: adminId, updated_at: now })
@@ -210,14 +224,45 @@ export async function markDepositPaid(caseId: string): Promise<Result> {
     console.error("[markDepositPaid] update failed:", error);
     return fail("Couldn't record the deposit. Try again.");
   }
-  if (!data?.length) {
-    const booking = (await getBookingsForCases([caseId])).get(caseId);
-    if (!booking) return fail("This case has no booking yet. Book a time first.");
-    return fail("Nothing changed. Refresh the page: the deposit may already be recorded, or the case is paid.");
+  if (data?.length) {
+    revalidateBooking(caseId);
+    return { ok: true };
   }
 
-  revalidateBooking(caseId);
-  return { ok: true };
+  const booking = (await getBookingsForCases([caseId])).get(caseId);
+  if (booking) return fail("Nothing changed. Refresh the page: the deposit may already be recorded, or the case is paid.");
+
+  // The deposit is due at approval, before a time is booked, and an offline
+  // case never books: record it on a new slot-less row.
+  const insert = await supabase
+    .from("requestee_slot_bookings")
+    .insert({ case_id: caseId, deposit_paid_at: now, deposit_paid_by: adminId, updated_at: now })
+    .select("case_id");
+  if (!insert.error && insert.data?.length) {
+    revalidateBooking(caseId);
+    return { ok: true };
+  }
+  // A booking appeared in between (the firm took a time just now): mark that one.
+  if (insert.error?.code === "23505") {
+    const { data: retried, error: retryError } = await supabase
+      .from("requestee_slot_bookings")
+      .update({ deposit_paid_at: now, deposit_paid_by: adminId, updated_at: now })
+      .eq("case_id", caseId)
+      .is("deposit_paid_at", null)
+      .is("paid_at", null)
+      .select("case_id");
+    if (retryError) {
+      console.error("[markDepositPaid] retry failed:", retryError);
+      return fail("Couldn't record the deposit. Try again.");
+    }
+    if (retried?.length) {
+      revalidateBooking(caseId);
+      return { ok: true };
+    }
+    return fail("Nothing changed. Refresh the page: the deposit may already be recorded, or the case is paid.");
+  }
+  console.error("[markDepositPaid] insert failed:", insert.error);
+  return fail("Couldn't record the deposit. Try again.");
 }
 
 /** Undo a check deposit recorded by mistake, while the case isn't fully paid. */

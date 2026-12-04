@@ -217,7 +217,11 @@ export function settleOutcome(
   }
   if (invoice.status === "void") return "void";
   if (kind === "deposit") {
-    return chargedCents === depositCentsFor(invoice.totalCents) ? "deposit" : "amount";
+    if (chargedCents !== depositCentsFor(invoice.totalCents)) return "amount";
+    // A second deposit (the first by check, or a page left open) is money an
+    // admin has to sort out, not another deposit.
+    if (alreadyPaidCents >= depositCentsFor(invoice.totalCents)) return "already_paid";
+    return "deposit";
   }
   if (alreadyPaidCents + chargedCents !== invoice.totalCents) return "amount";
   return "pay";

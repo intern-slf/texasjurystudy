@@ -365,7 +365,17 @@ describe("settleOutcome", () => {
     expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit")).toBe("deposit");
     // The old total's 30% after the invoice moved on is held for review.
     expect(settleOutcome(invoice("unpaid", 170000), 45000, at, "deposit")).toBe("amount");
-    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("deposit");
+  });
+
+  it("sends a second deposit for review once the deposit is already in", () => {
+    // The first arrived online, so the webhook adds up its payment row...
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("already_paid");
+    // ...or the webhook passes the invoice's own paid figure, which includes
+    // a check deposit that has no payment row.
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 45000)).toBe("already_paid");
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 60000)).toBe("already_paid");
+    // Less than the deposit means the first one hasn't arrived.
+    expect(settleOutcome(invoice("unpaid"), 45000, at, "deposit", 44999)).toBe("deposit");
   });
 
   it("takes the balance only when the payments before it complete the invoice", () => {
@@ -638,6 +648,29 @@ describe("applyCheckoutEvent", () => {
     expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "review" });
     expect(db.rows("requestee_slot_bookings")[0].deposit_paid_at ?? null).toBeNull();
     expect(db.rows("requestee_slot_bookings")[0].paid_at).toBeNull();
+  });
+
+  it("sends a second deposit for review when the deposit was already recorded", async () => {
+    db.reset({
+      invoice_payments: [payment({ amount_cents: 45000, payment_type: "deposit" })],
+      requestee_slot_bookings: [
+        { case_id: CASE_ID, slot_id: "slot-1", held_since: "x", paid_at: null, deposit_paid_at: "2026-11-01T12:00:00.000Z" },
+      ],
+    });
+    // The invoice's own paid figure carries the check deposit, which has no row.
+    mocks.syncInvoice.mockResolvedValue(invoiceData({ paymentPlan: "deposit", paidCents: 45000, depositPaid: true }));
+
+    expect(
+      await apply("checkout.session.completed", {
+        payment_status: "paid",
+        amount_total: 45000,
+        metadata: { case_id: CASE_ID, payment_type: "deposit" },
+      })
+    ).toBe("review (already_paid)");
+    expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "review" });
+    expect(db.rows("requestee_slot_bookings")[0]).toMatchObject({ deposit_paid_at: "2026-11-01T12:00:00.000Z" });
+    const mail = (mocks.sendEmail.mock.calls[0] as unknown as [{ subject: string; html: string }])[0];
+    expect(mail.html).toContain("may be a second payment");
   });
 
   it("marks the case paid when the balance completes it, counting a check deposit", async () => {

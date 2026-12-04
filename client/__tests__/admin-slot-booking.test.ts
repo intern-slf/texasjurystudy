@@ -46,8 +46,9 @@ vi.mock("@/lib/slotBookingEmails", () => ({
 const syncInvoiceQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
 vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly }));
 // Expires payment pages left open; tested in invoice-payment.test.ts.
+const closeOpenPayments = vi.hoisted(() => vi.fn<(caseId: string) => Promise<"clear" | "in_flight">>(async () => "clear"));
 const closeOpenPaymentsQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
-vi.mock("@/lib/invoicePaymentData", () => ({ closeOpenPaymentsQuietly }));
+vi.mock("@/lib/invoicePaymentData", () => ({ closeOpenPayments, closeOpenPaymentsQuietly }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const ADMIN = "0a000000-0000-4000-8000-000000000001";
@@ -184,8 +185,30 @@ describe("payment", () => {
     db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
     await expect(actions.markDepositPaid(CASE)).resolves.toEqual({ ok: true });
     expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW, deposit_paid_by: ADMIN, paid_at: null });
+    // The payment pages the firm left open can't be paid as well.
+    expect(closeOpenPayments).toHaveBeenCalledWith(CASE);
     // Only once: the second call finds nothing left to mark.
     await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({ ok: false });
+  });
+
+  it("refuses a check deposit while an online payment is on its way", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    closeOpenPayments.mockResolvedValueOnce("in_flight");
+    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("already on its way"),
+    });
+    expect(db.writes).toEqual([]);
+  });
+
+  it("records nothing when the open payments can't be checked", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    closeOpenPayments.mockRejectedValueOnce(new Error("stripe down"));
+    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({
+      ok: false,
+      error: "Couldn't check for online payments. Try again.",
+    });
+    expect(db.writes).toEqual([]);
   });
 
   it("undoes a check deposit recorded by mistake", async () => {
@@ -205,14 +228,17 @@ describe("payment", () => {
     expect(db.writes).toEqual([]);
   });
 
-  it("won't record a deposit before the case has a booking", async () => {
+  it("records a deposit before the case has a booking, on a row of its own", async () => {
     db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
     seed(null);
     db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
-    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({
-      ok: false,
-      error: expect.stringContaining("no booking"),
-    });
+    await expect(actions.markDepositPaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW, deposit_paid_by: ADMIN });
+    expect(bookingOf(CASE)!.slot_id ?? null).toBeNull();
+    expect(bookingOf(CASE)!.paid_at ?? null).toBeNull();
+    // A booking made afterwards keeps the deposit.
+    await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ slot_id: SLOT_B, deposit_paid_at: NOW, deposit_paid_by: ADMIN });
   });
 
   it("won't undo a deposit once the case is fully paid", async () => {
