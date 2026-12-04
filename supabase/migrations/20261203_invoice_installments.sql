@@ -145,3 +145,43 @@ SELECT payment_plan, count(*)
   FROM public.cases
  GROUP BY payment_plan
  ORDER BY payment_plan;
+
+-- -----------------------------------------------------------------------------
+-- A check deposit lives only on the booking (deposit_paid_at), so the paid-case
+-- guard must see it too. This replaces the version in
+-- 20261016_requestee_slot_bookings.sql; the trigger keeps pointing at it.
+-- -----------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.keep_paid_slot_booking_on_case_delete()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  caller text := current_setting('role');
+  paid timestamptz;
+  deposit_paid timestamptz;
+BEGIN
+  IF caller NOT IN ('authenticated', 'anon') THEN
+    RETURN OLD;
+  END IF;
+  IF caller = 'authenticated' THEN
+    IF public.caller_is_admin() THEN
+      RETURN OLD;
+    END IF;
+  END IF;
+  -- Locked, so an admin marking it paid can't slip in between this check and
+  -- the cascade that deletes it: their update waits, then finds it gone.
+  SELECT b.paid_at, b.deposit_paid_at INTO paid, deposit_paid
+    FROM public.requestee_slot_bookings b
+   WHERE b.case_id = OLD.id
+     FOR SHARE;
+  IF paid IS NOT NULL OR deposit_paid IS NOT NULL THEN
+    RAISE EXCEPTION 'This case has a payment recorded, so only staff can delete it.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN OLD;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.keep_paid_slot_booking_on_case_delete() FROM PUBLIC, anon, authenticated;

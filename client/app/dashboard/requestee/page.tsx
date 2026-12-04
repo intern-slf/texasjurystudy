@@ -864,7 +864,7 @@ export default async function RequesteeDashboard({
                         </form>
                       )}
 
-                      {paidCaseIds.has(c.id) ? (
+                      {paidCaseIds.has(c.id) || depositPaidCaseIds.has(c.id) ? (
                         <p className="text-sm text-muted-foreground">
                           This case has a paid focus group booking. To delete it, email us at{" "}
                           <a href={`mailto:${SUPPORT_EMAIL}`} className="font-medium text-primary hover:underline">
