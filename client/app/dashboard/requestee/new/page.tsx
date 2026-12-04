@@ -29,6 +29,7 @@ import { formatDeadline, slotFitsHours } from "@/lib/slotBooking";
 import { deadlineForTimeframe } from "@/lib/case/deadline";
 import { centralDateTimeToISO } from "@/lib/timezone";
 import { balanceCentsFor, depositCentsFor, type PaymentPlan } from "@/lib/paymentSchedule";
+import { PRESENTER_DISCOUNT_PERCENT } from "@/lib/presenterDiscount";
 
 function VideoPlayer({ url, className = "" }: { url: string; className?: string }) {
   if (!url) {
@@ -191,6 +192,11 @@ export default function NewCasePage() {
   // From the same server call, so the wording never offers online payment
   // while it's off. Off until the server says otherwise.
   const [payOnline, setPayOnline] = useState(false);
+  // Whether presenting the case itself earns the presenter discount. Off
+  // until the server says otherwise, like payOnline.
+  const [presenterDiscountOn, setPresenterDiscountOn] = useState(false);
+  // The firm's own attorney presents the case. Chosen here, saved with it.
+  const [firmPresents, setFirmPresents] = useState(false);
   const [slotsError, setSlotsError] = useState<string | null>(null);
   const [slotId, setSlotId] = useState<string | null>(null);
   const [booking, setBooking] = useState<
@@ -213,6 +219,7 @@ export default function NewCasePage() {
         if (result.ok) {
           setOpenSlots(result.slots);
           setPayOnline(result.payOnline);
+          setPresenterDiscountOn(result.presenterDiscount);
         } else {
           setSlotsError(result.error);
         }
@@ -340,6 +347,7 @@ export default function NewCasePage() {
         documentation_type: form.documentation_type, // Now explicitly handled
         status: "current",
         payment_plan: paymentPlan,
+        firm_presents: firmPresents,
         // The date and hour are Central Time, the zone the firm is shown them in
         // everywhere else. new Date() read them in the browser's own zone.
         scheduled_at: usingSlot ? null : centralDateTimeToISO(form.scheduled_at),
@@ -852,6 +860,9 @@ export default function NewCasePage() {
                 },
               } as CaseFilters}
               discountPercent={promo?.percentOff ?? null}
+              presenterDiscountPercent={
+                presenterDiscountOn && firmPresents ? PRESENTER_DISCOUNT_PERCENT : null
+              }
             >
               <PromoCodeField value={promo} onChange={setPromo} disabled={loading} />
             </ReceiptPricingPreview>
@@ -922,6 +933,25 @@ export default function NewCasePage() {
                       <span className="block text-sm font-semibold">Pay in full</span>
                       <span className="block text-sm text-muted-foreground">
                         {formatCents(quote.totalCostCents)} when approved. Nothing more due later.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={firmPresents}
+                      onChange={(e) => setFirmPresents(e.target.checked)}
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold">
+                        Our attorney will present the case
+                      </span>
+                      <span className="block text-sm text-muted-foreground">
+                        An attorney from your firm presents the case to the participants.
+                        {presenterDiscountOn
+                          ? ` Saves ${PRESENTER_DISCOUNT_PERCENT}% on this case.`
+                          : ""}
                       </span>
                     </span>
                   </label>

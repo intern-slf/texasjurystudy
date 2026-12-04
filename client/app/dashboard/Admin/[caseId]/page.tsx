@@ -292,6 +292,10 @@ export default async function AdminCaseDetailPage({
                 baseRatePerHourCents(caseInfo.delivery_mode),
               )}/hr`,
             },
+            {
+              label: "Who presents",
+              value: caseInfo.firm_presents ? "The firm's attorney" : "Our team",
+            },
             { label: "Documentation", value: caseInfo.documentation_type },
             { label: "County", value: caseInfo.county },
             {

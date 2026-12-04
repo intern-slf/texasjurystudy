@@ -21,6 +21,7 @@ import { sendSlotHeldEmail, sendSlotTeamNotice } from "@/lib/slotBookingEmails";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
 import { depositMarkerCounts } from "@/lib/invoicePayment";
 import { onlinePaymentEnabled } from "@/lib/stripe";
+import { presenterDiscountEnabled } from "@/lib/presenterDiscountServer";
 
 // A law firm's own booking actions. Every export starts with requireRequestee():
 // as server actions they can be called by anyone signed in, with any arguments.
@@ -102,7 +103,7 @@ function revalidateBooking(caseId: string) {
 ========================= */
 
 export async function listOpenTimeSlots(): Promise<
-  { ok: true; slots: TimeSlot[]; payOnline: boolean } | Failure
+  { ok: true; slots: TimeSlot[]; payOnline: boolean; presenterDiscount: boolean } | Failure
 > {
   await requireRequestee();
   try {
@@ -111,8 +112,14 @@ export async function listOpenTimeSlots(): Promise<
       earliestBookableStart(now).toISOString(),
       new Date(now + SIX_MONTHS_MS).toISOString()
     );
-    // The new-case form's wording: whether it may say "pay online".
-    return { ok: true, slots, payOnline: onlinePaymentEnabled() };
+    // The new-case form's wording: whether it may say "pay online", and
+    // whether presenting the case itself earns the presenter discount.
+    return {
+      ok: true,
+      slots,
+      payOnline: onlinePaymentEnabled(),
+      presenterDiscount: presenterDiscountEnabled(),
+    };
   } catch (err) {
     console.error("[listOpenTimeSlots] read failed:", err);
     return fail("Couldn't load the available times. Refresh the page to try again.");

@@ -185,6 +185,21 @@ describe("the open times a firm sees", () => {
     for (const slot of result.slots) {
       expect(Object.keys(slot).sort()).toEqual(["ends_at", "id", "minutes_left", "note", "starts_at"]);
     }
+    // The presenter discount is off unless the server's switch is on.
+    expect(result.presenterDiscount).toBe(false);
+    expect(result.payOnline).toBe(false);
+  });
+
+  it("offers the presenter discount once PRESENTER_DISCOUNT_ENABLED is true", async () => {
+    const original = process.env.PRESENTER_DISCOUNT_ENABLED;
+    process.env.PRESENTER_DISCOUNT_ENABLED = "true";
+    try {
+      const result = await actions.listOpenTimeSlots();
+      expect(result.ok && result.presenterDiscount).toBe(true);
+    } finally {
+      if (original === undefined) delete process.env.PRESENTER_DISCOUNT_ENABLED;
+      else process.env.PRESENTER_DISCOUNT_ENABLED = original;
+    }
   });
 });
 

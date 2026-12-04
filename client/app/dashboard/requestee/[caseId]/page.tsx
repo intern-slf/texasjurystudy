@@ -282,6 +282,16 @@ export default async function RequesteeCaseDetailPage({
                 <p className="text-sm font-semibold">{c.county as string}</p>
               </div>
             )}
+            {/* Always shown: every case has a presenter, and leaving it out would
+                read as Texas Jury Study by omission. */}
+            <div className="bg-white border rounded-xl p-4 space-y-1">
+              <p className="text-xs text-muted-foreground font-medium flex items-center gap-1">
+                <UserCheck className="h-3.5 w-3.5" /> Who presents
+              </p>
+              <p className="text-sm font-semibold">
+                {c.firm_presents ? "The firm's attorney" : "Texas Jury Study"}
+              </p>
+            </div>
             {c.participants_from_county && (
               <div className="bg-white border rounded-xl p-4 space-y-1">
                 <p className="text-xs text-muted-foreground font-medium flex items-center gap-1">
