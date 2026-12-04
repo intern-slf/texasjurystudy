@@ -10,7 +10,6 @@ import AddParticipantRequestee from "@/components/AddParticipantRequestee";
 import ReceiptPricingPreview from "@/components/ReceiptPricingPreview";
 import CaseDiscountControl from "@/components/CaseDiscountControl";
 import { getCaseDiscountState } from "@/lib/caseDiscountData";
-import { getBookingsForCases } from "@/lib/slotBookingData";
 import { onlinePaymentEnabled } from "@/lib/stripe";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
@@ -110,17 +109,6 @@ export default async function RequesteeCaseDetailPage({
   const filters = c.filters as CaseFilters | null;
   // The invoice is linked once the case is approved.
   const hasInvoice = admin_status === "approved" || admin_status === "submitted";
-  // Payment starts once the case is approved: the 30% deposit (or the full
-  // payment, on the one-payment plan). The balance is due on the focus-group
-  // day. Unreadable, the booking just doesn't count as paid.
-  const booking = hasInvoice
-    ? await getBookingsForCases([c.id])
-        .then((bookings) => bookings.get(c.id) ?? null)
-        .catch((err) => {
-          console.error("[requestee case page] couldn't read the booking:", err);
-          return null;
-        })
-    : null;
   // Paying happens on the invoice page, so the firm sees what it's paying for first.
   const canPayOnline = hasInvoice && onlinePaymentEnabled() && discountState?.paid === false;
 

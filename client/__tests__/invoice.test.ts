@@ -251,7 +251,6 @@ describe("invoiceCheckPayable: who to make a check out to", () => {
         paymentPlan: "deposit",
         approved: true,
         depositPaid: true,
-        remainingCents: 119000,
       })
     ).toBeNull();
     expect(
@@ -261,7 +260,6 @@ describe("invoiceCheckPayable: who to make a check out to", () => {
         paymentPlan: "deposit",
         approved: true,
         depositPaid: true,
-        remainingCents: 119000,
       })
     ).not.toBeNull();
   });
