@@ -256,6 +256,26 @@ describe("summarizePayments", () => {
     });
   });
 
+  it("counts a check deposit alongside an online full payment of the remainder", () => {
+    // The firm paid the 30% deposit by check, then paid the remaining 70%
+    // online with kind "full": together they cover the invoice.
+    const remainder = { amount_cents: 105000, status: "succeeded", payment_type: "full" as const };
+    expect(summarizePayments(150000, [remainder], true)).toMatchObject({
+      paidCents: 150000,
+      remainingCents: 0,
+      depositPaid: true,
+      fullyPaid: true,
+    });
+    // Two online full-type rows that together reach the total also cover the
+    // deposit, so the check marker stops counting.
+    const part = { amount_cents: 75000, status: "succeeded", payment_type: "full" as const };
+    expect(summarizePayments(150000, [part, part], true)).toMatchObject({
+      paidCents: 150000,
+      remainingCents: 0,
+      fullyPaid: true,
+    });
+  });
+
   it("tracks the installments as they arrive", () => {
     expect(summarizePayments(150000, [deposit])).toMatchObject({
       paidCents: 45000,

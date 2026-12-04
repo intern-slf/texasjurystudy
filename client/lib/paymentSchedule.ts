@@ -106,7 +106,14 @@ export function summarizePayments(
   // count it twice. A later online balance payment is a separate 70%.
   const onlineDepositPaid = hasType("deposit");
   const onlineFullPaid = hasType("full");
-  const offlineCounts = offlineDepositPaid && !onlineDepositPaid && !onlineFullPaid;
+  // A "full" row can be for just the remainder when the check already covered
+  // the deposit, so it only stands in for the check once full-type rows add up
+  // to the whole invoice.
+  const onlineFullCents = succeeded.reduce(
+    (sum, p) => sum + ((p.payment_type ?? "full") === "full" ? p.amount_cents : 0),
+    0
+  );
+  const offlineCounts = offlineDepositPaid && !onlineDepositPaid && onlineFullCents < totalCents;
   const paidCents =
     succeeded.reduce((sum, p) => sum + p.amount_cents, 0) + (offlineCounts ? depositCents : 0);
   return {
