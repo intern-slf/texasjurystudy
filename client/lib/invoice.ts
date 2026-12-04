@@ -338,7 +338,9 @@ export function sameContent(a: InvoiceContent, b: InvoiceContent): boolean {
 /**
  * What to do with a case's invoice now:
  *   issue      none yet, and the case is billed
- *   revise     unpaid, and the case has changed (or it was voided and the case is back)
+ *   revise     unpaid, and the case has changed (or it was voided and the case is
+ *               back, even after a deposit: payment freezes an invoice only while
+ *               it stands)
  *   void       the case was rejected or archived, and the invoice is not fully paid
  *   none       nothing: no invoice is due yet, it's paid, or it already matches
  */
@@ -359,8 +361,11 @@ export function planInvoice({
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
   if (booking?.paid_at) return "none";
   if (isCancelled(theCase)) return record.voided_at ? "none" : "void";
-  if (paymentMade) return "none";
+  // A voided invoice is revived once the case is billable again, even after a
+  // deposit: the deposit was taken on a case that then went away, so the
+  // restored invoice has to be re-issued before the balance can be collected.
   if (record.voided_at) return isInvoiceable(theCase, booking) ? "revise" : "none";
+  if (paymentMade) return "none";
   return sameContent(record, content) ? "none" : "revise";
 }
 
