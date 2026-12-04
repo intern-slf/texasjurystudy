@@ -188,6 +188,9 @@ export default function NewCasePage() {
   // The admin's open time slots, for an online focus group. A picked slot is
   // booked straight after the case is saved.
   const [openSlots, setOpenSlots] = useState<TimeSlot[] | null>(null);
+  // From the same server call, so the wording never offers online payment
+  // while it's off. Off until the server says otherwise.
+  const [payOnline, setPayOnline] = useState(false);
   const [slotsError, setSlotsError] = useState<string | null>(null);
   const [slotId, setSlotId] = useState<string | null>(null);
   const [booking, setBooking] = useState<
@@ -206,7 +209,14 @@ export default function NewCasePage() {
 
   useEffect(() => {
     listOpenTimeSlots()
-      .then((result) => (result.ok ? setOpenSlots(result.slots) : setSlotsError(result.error)))
+      .then((result) => {
+        if (result.ok) {
+          setOpenSlots(result.slots);
+          setPayOnline(result.payOnline);
+        } else {
+          setSlotsError(result.error);
+        }
+      })
       .catch(() => setSlotsError("Couldn't load the available times."));
   }, []);
 
@@ -882,7 +892,8 @@ export default function NewCasePage() {
                   <legend className="px-1 text-sm font-semibold">How would you like to pay?</legend>
                   <p className="text-xs text-muted-foreground">
                     Nothing is charged now. Once your case is approved, you can pay the
-                    {paymentPlan === "deposit" ? " 30% deposit" : " full invoice"} online.
+                    {paymentPlan === "deposit" ? " 30% deposit" : " full invoice"}
+                    {payOnline ? " online." : " by check."}
                   </p>
                   <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-[:checked]:border-primary has-[:checked]:bg-primary/5">
                     <input

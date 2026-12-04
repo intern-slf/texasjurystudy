@@ -20,6 +20,7 @@ import { formatMinutes } from "@/lib/case/paidTime";
 import { sendSlotHeldEmail, sendSlotTeamNotice } from "@/lib/slotBookingEmails";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
 import { depositMarkerCounts } from "@/lib/invoicePayment";
+import { onlinePaymentEnabled } from "@/lib/stripe";
 
 // A law firm's own booking actions. Every export starts with requireRequestee():
 // as server actions they can be called by anyone signed in, with any arguments.
@@ -100,7 +101,9 @@ function revalidateBooking(caseId: string) {
    Only the slot's own fields, never anything about who booked the others.
 ========================= */
 
-export async function listOpenTimeSlots(): Promise<{ ok: true; slots: TimeSlot[] } | Failure> {
+export async function listOpenTimeSlots(): Promise<
+  { ok: true; slots: TimeSlot[]; payOnline: boolean } | Failure
+> {
   await requireRequestee();
   try {
     const now = Date.now();
@@ -108,7 +111,8 @@ export async function listOpenTimeSlots(): Promise<{ ok: true; slots: TimeSlot[]
       earliestBookableStart(now).toISOString(),
       new Date(now + SIX_MONTHS_MS).toISOString()
     );
-    return { ok: true, slots };
+    // The new-case form's wording: whether it may say "pay online".
+    return { ok: true, slots, payOnline: onlinePaymentEnabled() };
   } catch (err) {
     console.error("[listOpenTimeSlots] read failed:", err);
     return fail("Couldn't load the available times. Refresh the page to try again.");

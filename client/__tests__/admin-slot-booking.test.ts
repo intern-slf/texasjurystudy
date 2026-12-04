@@ -432,4 +432,32 @@ describe("booking a slot for a firm", () => {
     expect(await actions.assignSlot(CASE, SLOT_C)).toMatchObject({ ok: true });
     expect(bookingOf(CASE)).toMatchObject({ slot_id: SLOT_C });
   });
+
+  it("tells the team a pay-in-full invoice is due now once the case is approved", async () => {
+    seed(null);
+    Object.assign(db.rows("cases").find((c) => c.id === CASE)!, {
+      payment_plan: "full",
+      admin_status: "approved",
+    });
+    await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+    expect(mail.team).toHaveBeenCalledWith(
+      expect.objectContaining({ rows: expect.arrayContaining([["Payment", "Due now"]]) })
+    );
+    expect(mail.held).toHaveBeenCalledWith(expect.objectContaining({ paymentPlan: "full", approved: true }));
+  });
+
+  it("keeps the session-day payment row for deposit and legacy plans", async () => {
+    for (const [plan, admin_status] of [
+      ["deposit", "approved"],
+      ["full", "all"],
+      ["scheduled", "approved"],
+    ] as const) {
+      seed(null);
+      Object.assign(db.rows("cases").find((c) => c.id === CASE)!, { payment_plan: plan, admin_status });
+      await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+      expect(mail.team).toHaveBeenLastCalledWith(
+        expect.objectContaining({ rows: expect.arrayContaining([["Payment", "Due Wed, Oct 28, 11:59 PM CT"]]) })
+      );
+    }
+  });
 });

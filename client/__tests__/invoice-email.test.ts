@@ -346,4 +346,29 @@ describe("emailInvoice", () => {
     expect(html).toContain("Please pay it by");
     expect(pdfHas("30% deposit")).toBe(false);
   });
+
+  it("offers online payment on a legacy one-payment invoice when nothing is on its way", async () => {
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "scheduled" }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("You can pay online");
+    expect(html).toContain("View &amp; Pay Online");
+  });
+
+  it("doesn't offer online payment on a legacy invoice while a bank payment is processing", async () => {
+    // The scheduled branch's own checks don't read the payment rows, so it
+    // could say "View & Pay Online" while the server refuses the payment.
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "scheduled" }));
+    mocks.payments.mockResolvedValue([
+      { status: "processing", amount_cents: 170000, payment_type: "full", livemode: false },
+    ]);
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("You can pay online");
+    expect(html).toContain("View Invoice Online");
+    expect(html).not.toContain("View &amp; Pay Online");
+    expect(html).toContain("Please pay it by");
+  });
 });

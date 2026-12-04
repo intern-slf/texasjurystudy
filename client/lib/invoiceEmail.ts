@@ -51,7 +51,9 @@ export function invoiceEmailHtml(
       ? // The old one-payment flow: payable once the focus group has a day.
         invoice.totalCents >= STRIPE_MIN_CHARGE_CENTS &&
         (invoice.status === "unpaid" || overdue) &&
-        !!invoice.dueAt
+        !!invoice.dueAt &&
+        // Its own checks miss a bank payment already on its way.
+        onlinePaymentBlock(invoice, payments, "full") === null
       : onlinePaymentBlock(invoice, payments, kind) === null);
 
   const facts: Array<[label: string, value: string]> = [

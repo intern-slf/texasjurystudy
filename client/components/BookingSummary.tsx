@@ -52,11 +52,15 @@ export default function BookingSummary({ booking, showCaseLink = true }: { booki
               : booking.approved
                 ? "30% deposit due now"
                 : "30% deposit due once approved"
-            : booking.dueAt
-              ? `${booking.state === "overdue" ? "Payment was due" : "Payment due"} ${formatDeadline(booking.dueAt)}`
-              : booking.approved
-                ? "Invoice due now"
-                : "No payment deadline"}
+            : booking.paymentPlan === "full" && booking.approved && booking.state !== "paid"
+              ? booking.state === "overdue" && booking.dueAt
+                ? `Payment was due ${formatDeadline(booking.dueAt)}`
+                : "Invoice due now"
+              : booking.dueAt
+                ? `${booking.state === "overdue" ? "Payment was due" : "Payment due"} ${formatDeadline(booking.dueAt)}`
+                : booking.approved
+                  ? "Invoice due now"
+                  : "No payment deadline"}
       </p>
 
       {booking.warnings.map((warning) => (

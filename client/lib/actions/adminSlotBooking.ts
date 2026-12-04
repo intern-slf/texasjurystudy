@@ -545,6 +545,9 @@ export async function assignSlot(caseId: string, slotId: string): Promise<Result
   const firmEmail = await emailOf(theCase.owner_id);
   const paid = !!existing?.paid_at;
   const dueAt = paymentDueAt({ slot })!;
+  const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+  // The full plan is due as soon as the case is approved, not on the session day.
+  const dueNow = !paid && theCase.payment_plan === "full" && approved;
   const warning = await notify(
     firmEmail,
     (to) =>
@@ -556,7 +559,7 @@ export async function assignSlot(caseId: string, slotId: string): Promise<Result
         dueAt,
         paid,
         paymentPlan: theCase.payment_plan === "deposit" ? "deposit" : theCase.payment_plan === "full" ? "full" : "scheduled",
-        approved: theCase.admin_status === "approved" || theCase.admin_status === "submitted",
+        approved,
         depositPaid: depositMarkerCounts(existing),
         hoursRequested: theCase.hours_requested,
       }),
@@ -568,7 +571,7 @@ export async function assignSlot(caseId: string, slotId: string): Promise<Result
         ["Firm", await firmName(theCase.owner_id, firmEmail)],
         ["Case", theCase.title],
         ["Time", describeSlot(slot)],
-        ["Payment", paid ? "Already paid" : `Due ${formatDeadline(dueAt)}`],
+        ["Payment", paid ? "Already paid" : dueNow ? "Due now" : `Due ${formatDeadline(dueAt)}`],
         ["By", await adminLabel(adminId)],
       ],
     }
