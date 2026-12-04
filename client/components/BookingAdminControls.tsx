@@ -7,12 +7,11 @@ import {
   cancelBooking,
   markBookingPaid,
   markBookingUnpaid,
-  markDepositPaid,
-  markDepositUnpaid,
   moveBooking,
 } from "@/lib/actions/adminSlotBooking";
 import { describeSlot, type TimeSlot } from "@/lib/requesteeTimeSlots";
 import { slotMinutes, type BookingView } from "@/lib/slotBooking";
+import DepositAdminControls from "@/components/DepositAdminControls";
 
 type Props = {
   booking: BookingView;
@@ -83,34 +82,14 @@ export default function BookingAdminControls({ booking, openSlots, openSlotsUnav
           </Button>
         )}
 
-        {booking.paymentPlan === "deposit" && booking.state !== "paid" &&
-          (booking.depositPaid ? (
-            booking.depositPaidBy ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={pending}
-                onClick={() => run(() => markDepositUnpaid(booking.caseId))}
-              >
-                Undo deposit
-              </Button>
-            ) : (
-              // Paid through Stripe: the payment row is the record, so there
-              // is no check entry for an admin to undo.
-              <span className="text-xs font-medium text-green-700">Deposit paid online</span>
-            )
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={pending}
-              onClick={() => run(() => markDepositPaid(booking.caseId))}
-            >
-              Mark deposit paid
-            </Button>
-          ))}
+        {booking.paymentPlan === "deposit" && (
+          <DepositAdminControls
+            caseId={booking.caseId}
+            depositPaid={!!booking.depositPaid}
+            depositPaidBy={booking.depositPaidBy ?? null}
+            paid={booking.state === "paid"}
+          />
+        )}
 
         {!confirmingRelease ? (
           <Button

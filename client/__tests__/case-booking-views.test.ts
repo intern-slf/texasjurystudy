@@ -58,6 +58,10 @@ vi.mock("@/components/BookingAdminControls", () => ({
     openSlotsUnavailable ? "[booking controls, open times unavailable]" : "[booking controls]",
 }));
 vi.mock("@/components/AssignSlotControl", () => ({ default: () => "[assign slot]" }));
+vi.mock("@/components/DepositAdminControls", () => ({
+  default: ({ depositPaid, depositPaidBy, paid }: { depositPaid: boolean; depositPaidBy: string | null; paid: boolean }) =>
+    `[deposit controls: paid=${depositPaid}, by=${depositPaidBy ?? "none"}, full=${paid}]`,
+}));
 vi.mock("@/components/TimeSlotCalendar", () => ({ default: () => "[calendar]" }));
 vi.mock("@/components/BackButton", () => ({ default: () => "[back]" }));
 
@@ -260,6 +264,77 @@ describe("the admin case page's Time slot box", () => {
 
     expect(page).toContain("load the open times");
     expect(page).not.toContain("[assign slot]");
+  });
+
+  it("offers the check deposit on an approved deposit-plan case with no time booked", async () => {
+    mocks.caseRow.current = { ...UNDER_REVIEW, admin_status: "approved", payment_plan: "deposit" };
+    mocks.getBookingsForCases.mockResolvedValue(new Map());
+    mocks.getOpenSlots.mockResolvedValue([]);
+
+    const page = html(await CaseBookingPanel({ caseId: "case-1" }));
+
+    expect(page).toContain("No time held.");
+    expect(page).toContain("[deposit controls: paid=false, by=none, full=false]");
+  });
+
+  it("shows the recorded slot-less deposit, and none on a pay-in-full case", async () => {
+    mocks.caseRow.current = { ...UNDER_REVIEW, admin_status: "approved", payment_plan: "deposit" };
+    mocks.getBookingsForCases.mockResolvedValue(
+      new Map([
+        [
+          "case-1",
+          {
+            case_id: "case-1",
+            slot_id: null,
+            booked_by: null,
+            held_since: null,
+            paid_at: null,
+            deposit_paid_at: "2026-10-14T14:00:00.000Z",
+            deposit_paid_by: "admin-1",
+            slot: null,
+          },
+        ],
+      ])
+    );
+    mocks.getOpenSlots.mockResolvedValue([]);
+
+    expect(html(await CaseBookingPanel({ caseId: "case-1" }))).toContain(
+      "[deposit controls: paid=true, by=admin-1, full=false]"
+    );
+
+    mocks.caseRow.current = { ...UNDER_REVIEW, admin_status: "approved", payment_plan: "full" };
+    const full = html(await CaseBookingPanel({ caseId: "case-1" }));
+    expect(full).not.toContain("[deposit controls");
+  });
+
+  it("offers the deposit under the in-person text for an approved offline case, but not once rejected", async () => {
+    mocks.getBookingsForCases.mockResolvedValue(new Map());
+    mocks.getOpenSlots.mockResolvedValue([]);
+
+    mocks.caseRow.current = {
+      ...UNDER_REVIEW,
+      admin_status: "approved",
+      delivery_mode: "offline",
+      payment_plan: "deposit",
+    };
+    const offline = html(await CaseBookingPanel({ caseId: "case-1" }));
+    expect(offline).toContain("In-person case.");
+    expect(offline).toContain("[deposit controls: paid=false, by=none, full=false]");
+
+    mocks.caseRow.current = { ...mocks.caseRow.current, admin_status: "rejected" };
+    const rejected = html(await CaseBookingPanel({ caseId: "case-1" }));
+    expect(rejected).toContain("In-person case.");
+    expect(rejected).not.toContain("[deposit controls");
+
+    mocks.caseRow.current = {
+      ...UNDER_REVIEW,
+      admin_status: "rejected",
+      delivery_mode: "online",
+      payment_plan: "deposit",
+    };
+    const onlineRejected = html(await CaseBookingPanel({ caseId: "case-1" }));
+    expect(onlineRejected).toContain("rejected or archived");
+    expect(onlineRejected).not.toContain("[deposit controls");
   });
 
   it("says so, and logs it, when the case can't be read", async () => {
