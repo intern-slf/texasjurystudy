@@ -9,9 +9,11 @@ import {
 } from "@/lib/slotBookingData";
 import { describeSlot, type TimeSlot } from "@/lib/requesteeTimeSlots";
 import { slotFitsHours } from "@/lib/slotBooking";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 import BookingSummary from "@/components/BookingSummary";
 import BookingAdminControls from "@/components/BookingAdminControls";
 import AssignSlotControl from "@/components/AssignSlotControl";
+import DepositAdminControls from "@/components/DepositAdminControls";
 
 const SIX_MONTHS_MS = 183 * 24 * 60 * 60 * 1000;
 
@@ -61,7 +63,7 @@ export default async function CaseBookingPanel({ caseId }: { caseId: string }) {
     loaded = await Promise.all([
       supabaseAdmin
         .from("cases")
-        .select("admin_status, status, deleted_at, delivery_mode, hours_requested")
+        .select("admin_status, status, deleted_at, delivery_mode, hours_requested, payment_plan")
         .eq("id", caseId)
         .maybeSingle(),
       getBookingsForCases([caseId]),
@@ -87,6 +89,23 @@ export default async function CaseBookingPanel({ caseId }: { caseId: string }) {
 
   const record = records.get(caseId);
   const slot = record?.slot ?? null;
+
+  // Payment is due at approval, before a time is booked, and an in-person case
+  // never books: an approved case with no slot still needs its check recorded.
+  // A slot-less booking row holds it once it is.
+  const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+  const rejectedOrArchived =
+    theCase.admin_status === "rejected" || !!theCase.deleted_at || theCase.status !== "current";
+  const depositControls =
+    !slot && approved && !rejectedOrArchived ? (
+      <DepositAdminControls
+        caseId={caseId}
+        depositPlan={theCase.payment_plan === "deposit"}
+        depositPaid={depositMarkerCounts(record)}
+        depositPaidBy={record?.deposit_paid_by ?? null}
+        paid={!!record?.paid_at}
+      />
+    ) : null;
 
   const { slots: openSlots, failed: openSlotsFailed } = await openSlotsRead;
   const openSlotsNote = openSlotsFailed ? (
@@ -119,19 +138,28 @@ export default async function CaseBookingPanel({ caseId }: { caseId: string }) {
       <p className="text-sm text-slate-600">The booking changed while the page loaded. Refresh the page.</p>
     );
   } else if (theCase.delivery_mode === "offline") {
-    content = (
+    const inPerson = (
       <p className="text-sm text-slate-600">
         In-person case. Time slots are for online focus groups, so the firm arranges its time with us by email.
       </p>
     );
-  } else if (theCase.admin_status === "rejected" || theCase.deleted_at || theCase.status !== "current") {
+    content = depositControls ? (
+      <div className="space-y-3">
+        {inPerson}
+        {depositControls}
+      </div>
+    ) : (
+      inPerson
+    );
+  } else if (rejectedOrArchived) {
     content = <p className="text-sm text-slate-600">No time held. The case is rejected or archived.</p>;
   } else {
     content = (
       <div className="space-y-3">
         <p className="text-sm text-slate-600">
-          No time held.{record?.held_since ? " The firm's payment clock is still running from an earlier hold." : ""}
+          No time held.
         </p>
+        {depositControls}
         {openSlotsNote ?? (
           <AssignSlotControl
             caseId={caseId}

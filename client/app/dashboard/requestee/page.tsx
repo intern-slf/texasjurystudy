@@ -24,6 +24,13 @@ import { Calendar, Clock, AlertCircle, FileText, Upload, ArrowRight } from "luci
 import { caseSessionTime, type CaseSessionRow } from "@/lib/case/caseSessionTime";
 import { centralDateTimeInput, formatCentralDate, formatCentralDateTime, formatSessionDate } from "@/lib/timezone";
 import { getBookingsForCases } from "@/lib/slotBookingData";
+import { paymentDueAt } from "@/lib/slotBooking";
+import { getInvoicePaymentsForCases, getPaymentsUnderway } from "@/lib/invoicePaymentData";
+import { getInvoiceTotalsForCases } from "@/lib/invoiceData";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
+import { depositCentsFor, type PaymentPlan } from "@/lib/paymentSchedule";
+import { onlinePaymentEnabled } from "@/lib/stripe";
+import CasePaymentPrompt, { CasePaymentBadge, type CasePayment } from "@/components/CasePaymentPrompt";
 import { describeSlot, type TimeSlot } from "@/lib/requesteeTimeSlots";
 import { SUPPORT_EMAIL } from "@/lib/legal-constants";
 import { TEXAS_COUNTIES } from "@/lib/constants/texas-counties";
@@ -172,20 +179,69 @@ export default async function RequesteeDashboard({
 
   const { data: cases } = await caseQuery;
 
+  const caseIds = (cases ?? []).map((c) => c.id as string);
   // The time slot each case holds, and which cases have paid for one. Read with
   // the service role, but only for the cases above, which the query already
   // limits to this firm's own.
   const heldSlotByCase = new Map<string, TimeSlot>();
   const paidCaseIds = new Set<string>();
+  // A deposit paid by check is on the booking; one paid online is a payment row.
+  const depositPaidCaseIds = new Set<string>();
+  // The invoice totals, for the deposit amount on the badge. Unreadable, the
+  // badge just says "Deposit due" without a number; the invoice page has it.
+  let invoiceTotals = new Map<string, number>();
   try {
-    const bookings = await getBookingsForCases((cases ?? []).map((c) => c.id as string));
+    const [bookings, totals] = await Promise.all([
+      getBookingsForCases(caseIds),
+      getInvoiceTotalsForCases(caseIds),
+    ]);
+    invoiceTotals = totals;
     for (const [bookedCaseId, booking] of bookings) {
       if (booking.slot) heldSlotByCase.set(bookedCaseId, booking.slot);
       if (booking.paid_at) paidCaseIds.add(bookedCaseId);
+      if (depositMarkerCounts(booking)) depositPaidCaseIds.add(bookedCaseId);
     }
   } catch (err) {
     console.error("[requestee dashboard] bookings failed:", err);
   }
+
+  // Payments already on their way, and deposits paid online, so those cases
+  // aren't asked to pay again. Unreadable, a case just shows its due date and
+  // Pay; the invoice page says the rest.
+  const [paymentsUnderway, paymentRows] = await Promise.all([
+    getPaymentsUnderway(caseIds).catch((err) => {
+      console.error("[requestee dashboard] payments failed:", err);
+      return new Map<string, "processing" | "review">();
+    }),
+    getInvoicePaymentsForCases(caseIds).catch((err) => {
+      console.error("[requestee dashboard] payment rows failed:", err);
+      return new Map<string, { status: string; payment_type: string }[]>();
+    }),
+  ]);
+  for (const [caseId, rows] of paymentRows) {
+    if (rows.some((p) => p.status === "succeeded" && (p.payment_type ?? "full") !== "balance")) {
+      depositPaidCaseIds.add(caseId);
+    }
+  }
+  const payOnline = onlinePaymentEnabled();
+  const nowMs = Date.now();
+  // Where each case's payment stands: the badge by its name and the box under it.
+  // Old rows have no payment_plan: they were billed on the focus-group day.
+  const paymentOf = (c: Case): CasePayment => {
+    const total = invoiceTotals.get(c.id);
+    const plan = (c.payment_plan as PaymentPlan | undefined) ?? "scheduled";
+    return {
+      dueAt: paymentDueAt({ slot: heldSlotByCase.get(c.id), sessionDate: sessionTimeOf(c)?.sessionDate }),
+      paid: paidCaseIds.has(c.id),
+      rejected: c.admin_status === "rejected",
+      approved: c.admin_status === "approved" || c.admin_status === "submitted",
+      paymentPlan: plan,
+      depositPaid: depositPaidCaseIds.has(c.id),
+      depositCents: total === undefined ? undefined : depositCentsFor(total),
+      underway: paymentsUnderway.get(c.id) ?? null,
+      nowMs,
+    };
+  };
 
 
   /* ===========================
@@ -364,9 +420,12 @@ export default async function RequesteeDashboard({
                 <CardHeader className="bg-muted/10 pb-4">
                     <div className="flex justify-between items-start">
                         <div className="flex-1 min-w-0">
-                            <Link href={`/dashboard/requestee/${c.id}`} className="hover:underline underline-offset-4">
-                              <CardTitle className="text-xl">{c.title}</CardTitle>
-                            </Link>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                              <Link href={`/dashboard/requestee/${c.id}`} className="hover:underline underline-offset-4">
+                                <CardTitle className="text-xl">{c.title}</CardTitle>
+                              </Link>
+                              <CasePaymentBadge {...paymentOf(c)} />
+                            </div>
                             <CardDescription className="line-clamp-2 mt-1">
                                 {c.description}
                             </CardDescription>
@@ -518,6 +577,8 @@ export default async function RequesteeDashboard({
                             </form>
                           </div>
                         )}
+
+                      <CasePaymentPrompt caseId={c.id} payOnline={payOnline} {...paymentOf(c)} />
 
                     </div>
                     </div>
@@ -805,7 +866,7 @@ export default async function RequesteeDashboard({
                         </form>
                       )}
 
-                      {paidCaseIds.has(c.id) ? (
+                      {paidCaseIds.has(c.id) || depositPaidCaseIds.has(c.id) ? (
                         <p className="text-sm text-muted-foreground">
                           This case has a paid focus group booking. To delete it, email us at{" "}
                           <a href={`mailto:${SUPPORT_EMAIL}`} className="font-medium text-primary hover:underline">

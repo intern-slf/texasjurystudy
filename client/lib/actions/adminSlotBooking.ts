@@ -8,6 +8,8 @@ import { TIME_SLOTS_PATH, describeSlot, type TimeSlot } from "@/lib/requesteeTim
 import { firmLabel, formatDeadline, isSlotFullError, paymentDueAt } from "@/lib/slotBooking";
 import { getBookingsForCases } from "@/lib/slotBookingData";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
+import { closeOpenPayments, closeOpenPaymentsQuietly } from "@/lib/invoicePaymentData";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 import {
   sendSlotHeldEmail,
   sendSlotMovedEmail,
@@ -43,13 +45,14 @@ type CaseInfo = {
   deleted_at: string | null;
   delivery_mode: string | null;
   hours_requested: number | null;
+  payment_plan: string | null;
   owner_id: string;
 };
 
 async function loadCase(caseId: string): Promise<CaseInfo | null> {
   const { data } = await supabaseAdmin
     .from("cases")
-    .select("id, title, admin_status, status, deleted_at, delivery_mode, hours_requested, user_id, requestee_id")
+    .select("id, title, admin_status, status, deleted_at, delivery_mode, hours_requested, payment_plan, user_id, requestee_id")
     .eq("id", caseId)
     .maybeSingle();
   if (!data) return null;
@@ -61,6 +64,7 @@ async function loadCase(caseId: string): Promise<CaseInfo | null> {
     deleted_at: data.deleted_at,
     delivery_mode: data.delivery_mode,
     hours_requested: data.hours_requested,
+    payment_plan: data.payment_plan,
     owner_id: data.requestee_id || data.user_id,
   };
 }
@@ -138,9 +142,10 @@ export async function markBookingPaid(caseId: string): Promise<Result> {
 
   const supabase = await createClient();
   const now = new Date().toISOString();
+  const paidMark = { paid_at: now, paid_by: adminId, updated_at: now };
   const { data, error } = await supabase
     .from("requestee_slot_bookings")
-    .update({ paid_at: now, paid_by: adminId, updated_at: now })
+    .update(paidMark)
     .eq("case_id", caseId)
     .is("paid_at", null)
     .select("case_id");
@@ -149,10 +154,71 @@ export async function markBookingPaid(caseId: string): Promise<Result> {
     console.error("[markBookingPaid] update failed:", error);
     return fail("Couldn't mark it paid. Try again.");
   }
-  if (!data?.length) return fail("Nothing changed. Refresh the page: it may already be marked paid.");
+  if (data?.length) {
+    // A payment page the firm left open can't be paid now that it's settled.
+    await closeOpenPaymentsQuietly(caseId);
 
-  revalidateBooking(caseId);
-  return { ok: true };
+    revalidateBooking(caseId);
+    return { ok: true };
+  }
+
+  // No booking to update. If the case has one, it is already paid: same answer
+  // as before. Otherwise an in-person case never books, and an approved case
+  // can pay before picking a time: record it on a slot-less row of its own, as
+  // markDepositPaid does for the deposit.
+  const booking = (await getBookingsForCases([caseId])).get(caseId);
+  if (booking) return fail("Nothing changed. Refresh the page: it may already be marked paid.");
+
+  const theCase = await loadCase(caseId);
+  if (!theCase) return fail("That booking doesn't exist.");
+  const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+  const rejectedOrArchived =
+    theCase.admin_status === "rejected" || !!theCase.deleted_at || theCase.status !== "current";
+  if (!approved || rejectedOrArchived) {
+    return fail("This case isn't approved, so it can't be marked paid.");
+  }
+
+  // A payment page the firm left open can't be paid now that a check is in
+  // hand. If money is already on its way, wait for it instead of taking both.
+  let closed: "clear" | "in_flight";
+  try {
+    closed = await closeOpenPayments(caseId);
+  } catch (err) {
+    console.error("[markBookingPaid] couldn't check open payments:", err);
+    return fail("Couldn't check for online payments. Try again.");
+  }
+  if (closed === "in_flight") {
+    return fail("A payment is already on its way for this case. Wait for it to clear before recording a check.");
+  }
+
+  const insert = await supabase
+    .from("requestee_slot_bookings")
+    .insert({ case_id: caseId, ...paidMark })
+    .select("case_id");
+  if (!insert.error && insert.data?.length) {
+    revalidateBooking(caseId);
+    return { ok: true };
+  }
+  // A booking appeared in between (the firm took a time just now): mark that one.
+  if (insert.error?.code === "23505") {
+    const { data: retried, error: retryError } = await supabase
+      .from("requestee_slot_bookings")
+      .update(paidMark)
+      .eq("case_id", caseId)
+      .is("paid_at", null)
+      .select("case_id");
+    if (retryError) {
+      console.error("[markBookingPaid] retry failed:", retryError);
+      return fail("Couldn't mark it paid. Try again.");
+    }
+    if (retried?.length) {
+      revalidateBooking(caseId);
+      return { ok: true };
+    }
+    return fail("Nothing changed. Refresh the page: it may already be marked paid.");
+  }
+  console.error("[markBookingPaid] insert failed:", insert.error);
+  return fail("Couldn't mark it paid. Try again.");
 }
 
 export async function markBookingUnpaid(caseId: string): Promise<Result> {
@@ -177,13 +243,122 @@ export async function markBookingUnpaid(caseId: string): Promise<Result> {
   return { ok: true };
 }
 
+/**
+ * The firm paid its 30% deposit by check. Recorded on the booking so the
+ * dashboard, calendar and invoice show it; paid_at stays the fully-paid mark.
+ * A firm on the one-payment plan has no deposit to record.
+ */
+export async function markDepositPaid(caseId: string): Promise<Result> {
+  const adminId = await requireAdmin();
+  if (!isUuid(caseId)) return fail("That booking doesn't exist.");
+
+  const theCase = await loadCase(caseId);
+  if (!theCase) return fail("That booking doesn't exist.");
+  if (theCase.payment_plan !== "deposit") return fail("This case is on the pay-in-full plan, so it has no deposit.");
+
+  const supabase = await createClient();
+  const now = new Date().toISOString();
+
+  // A payment page the firm left open can't be paid now that a check is in
+  // hand. If money is already on its way, wait for it instead of taking both.
+  let closed: "clear" | "in_flight";
+  try {
+    closed = await closeOpenPayments(caseId);
+  } catch (err) {
+    console.error("[markDepositPaid] couldn't check open payments:", err);
+    return fail("Couldn't check for online payments. Try again.");
+  }
+  if (closed === "in_flight") {
+    return fail("A payment is already on its way for this case. Wait for it to clear before recording a check.");
+  }
+
+  const { data, error } = await supabase
+    .from("requestee_slot_bookings")
+    .update({ deposit_paid_at: now, deposit_paid_by: adminId, deposit_livemode: null, updated_at: now })
+    .eq("case_id", caseId)
+    .is("deposit_paid_at", null)
+    .is("paid_at", null)
+    .select("case_id");
+
+  if (error) {
+    console.error("[markDepositPaid] update failed:", error);
+    return fail("Couldn't record the deposit. Try again.");
+  }
+  if (data?.length) {
+    revalidateBooking(caseId);
+    return { ok: true };
+  }
+
+  const booking = (await getBookingsForCases([caseId])).get(caseId);
+  if (booking) return fail("Nothing changed. Refresh the page: the deposit may already be recorded, or the case is paid.");
+
+  // The deposit is due at approval, before a time is booked, and an offline
+  // case never books: record it on a new slot-less row.
+  const insert = await supabase
+    .from("requestee_slot_bookings")
+    .insert({ case_id: caseId, deposit_paid_at: now, deposit_paid_by: adminId, deposit_livemode: null, updated_at: now })
+    .select("case_id");
+  if (!insert.error && insert.data?.length) {
+    revalidateBooking(caseId);
+    return { ok: true };
+  }
+  // A booking appeared in between (the firm took a time just now): mark that one.
+  if (insert.error?.code === "23505") {
+    const { data: retried, error: retryError } = await supabase
+      .from("requestee_slot_bookings")
+      .update({ deposit_paid_at: now, deposit_paid_by: adminId, deposit_livemode: null, updated_at: now })
+      .eq("case_id", caseId)
+      .is("deposit_paid_at", null)
+      .is("paid_at", null)
+      .select("case_id");
+    if (retryError) {
+      console.error("[markDepositPaid] retry failed:", retryError);
+      return fail("Couldn't record the deposit. Try again.");
+    }
+    if (retried?.length) {
+      revalidateBooking(caseId);
+      return { ok: true };
+    }
+    return fail("Nothing changed. Refresh the page: the deposit may already be recorded, or the case is paid.");
+  }
+  console.error("[markDepositPaid] insert failed:", insert.error);
+  return fail("Couldn't record the deposit. Try again.");
+}
+
+/** Undo a check deposit recorded by mistake, while the case isn't fully paid. */
+export async function markDepositUnpaid(caseId: string): Promise<Result> {
+  await requireAdmin();
+  if (!isUuid(caseId)) return fail("That booking doesn't exist.");
+
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("requestee_slot_bookings")
+    .update({ deposit_paid_at: null, deposit_paid_by: null, deposit_livemode: null, updated_at: new Date().toISOString() })
+    .eq("case_id", caseId)
+    .not("deposit_paid_at", "is", null)
+    // Only a check deposit has a staff member who recorded it; an online
+    // deposit's marker belongs to the Stripe payment and isn't ours to clear.
+    .not("deposit_paid_by", "is", null)
+    .is("paid_at", null)
+    .select("case_id");
+
+  if (error) {
+    console.error("[markDepositUnpaid] update failed:", error);
+    return fail("Couldn't undo the deposit. Try again.");
+  }
+  if (!data?.length) return fail("Nothing changed. Refresh the page: the case may already be paid in full.");
+
+  revalidateBooking(caseId);
+  return { ok: true };
+}
+
 /* =========================
    RELEASE A HOLD
-   "unpaid": payment didn't arrive by the deadline. The clock stops, so if the
-   firm books again it gets a fresh working day. Refused before the deadline,
-   or once paid, so the firm is never told it didn't pay when it still could.
-   "other": any other reason (the firm asked, the time fell through). The
-   payment clock and any payment stay with the case.
+   "unpaid": payment didn't arrive by the deadline, the end of the slot's day.
+   Refused before then, or once paid, so the firm is never told it didn't pay
+   when it still could.
+   "other": any other reason (the firm asked, the time fell through). Any
+   payment stays with the case.
 ========================= */
 
 export async function cancelBooking(
@@ -200,10 +375,8 @@ export async function cancelBooking(
 
   if (reason === "unpaid") {
     if (booking.paid_at) return fail("This booking is marked paid, so it can't be released for non-payment.");
-    const due = booking.held_since ? paymentDueAt(booking.held_since) : null;
-    if (!due || Date.now() < due.getTime()) {
-      return fail(due ? `Payment isn't due until ${formatDeadline(due)}.` : "This hold has no payment deadline.");
-    }
+    const due = paymentDueAt({ slot: booking.slot })!;
+    if (Date.now() < due.getTime()) return fail(`Payment isn't due until ${formatDeadline(due)}.`);
   }
 
   const supabase = await createClient();
@@ -257,7 +430,7 @@ export async function cancelBooking(
 
 /* =========================
    MOVE A BOOKING
-   Keeps the payment clock and any payment. The new slot only has to be free and
+   Keeps any payment; payment falls due at the end of the new slot's day. The new slot only has to be free and
    in the future: an admin may knowingly pick a shorter one, and the case page
    warns about it.
 ========================= */
@@ -371,11 +544,25 @@ export async function assignSlot(caseId: string, slotId: string): Promise<Result
 
   const firmEmail = await emailOf(theCase.owner_id);
   const paid = !!existing?.paid_at;
-  const dueAt = paymentDueAt(heldSince);
+  const dueAt = paymentDueAt({ slot })!;
+  const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+  // The full plan is due as soon as the case is approved, not on the session day.
+  const dueNow = !paid && theCase.payment_plan === "full" && approved;
   const warning = await notify(
     firmEmail,
     (to) =>
-      sendSlotHeldEmail({ to, caseId, caseTitle: theCase.title, slot, dueAt, paid, hoursRequested: theCase.hours_requested }),
+      sendSlotHeldEmail({
+        to,
+        caseId,
+        caseTitle: theCase.title,
+        slot,
+        dueAt,
+        paid,
+        paymentPlan: theCase.payment_plan === "deposit" ? "deposit" : theCase.payment_plan === "full" ? "full" : "scheduled",
+        approved,
+        depositPaid: depositMarkerCounts(existing),
+        hoursRequested: theCase.hours_requested,
+      }),
     {
       subject: `Time booked for a firm: ${theCase.title}`,
       heading: "An admin booked a time for a firm",
@@ -384,7 +571,7 @@ export async function assignSlot(caseId: string, slotId: string): Promise<Result
         ["Firm", await firmName(theCase.owner_id, firmEmail)],
         ["Case", theCase.title],
         ["Time", describeSlot(slot)],
-        ["Payment", paid ? "Already paid" : `Due ${formatDeadline(dueAt)}`],
+        ["Payment", paid ? "Already paid" : dueNow ? "Due now" : `Due ${formatDeadline(dueAt)}`],
         ["By", await adminLabel(adminId)],
       ],
     }

@@ -17,6 +17,7 @@ vi.mock("@/lib/actions/adminSlotBooking", () => ({
 import { sessionPrefill } from "@/lib/case/slotPrefill";
 import { isOutsideSlot, type BookingView } from "@/lib/slotBooking";
 import CaseTimeInputs from "@/components/CaseTimeInputs";
+import BookingSummary from "@/components/BookingSummary";
 import { BuildSessionLink, SessionLine } from "@/components/TimeSlotCalendar";
 
 /* ---------------------------------------------------------------------------
@@ -145,5 +146,49 @@ describe("the calendar's booked cases", () => {
   it("offer nothing to build when every case is already in a session", () => {
     const list = [booking({ session: { date: "Oct 29, 2026", time: null, outsideSlot: false, id: "s-1", invited: false } })];
     expect(renderToStaticMarkup(createElement(BuildSessionLink, { slot: OCT_SLOT, list }))).toBe("");
+  });
+});
+
+describe("the booking summary's payment line", () => {
+  const booking = (over: Partial<BookingView>): BookingView => ({
+    caseId: "case-1",
+    slotId: OCT_SLOT.id,
+    minutes: 60,
+    caseTitle: "Smith v. Jones",
+    firm: "Jane Roe",
+    state: "unpaid",
+    paidAt: null,
+    dueAt: "2026-10-30T04:59:00.000Z",
+    warnings: [],
+    approved: true,
+    session: null,
+    ...over,
+  });
+  const html = (b: BookingView) => renderToStaticMarkup(createElement(BookingSummary, { booking: b }));
+
+  it("says a pay-in-full invoice is due now once the case is approved", () => {
+    const page = html(booking({ paymentPlan: "full", approved: true }));
+    expect(page).toContain("Invoice due now");
+    expect(page).not.toContain("Payment due Thu, Oct 29, 11:59 PM CT");
+    expect(page).not.toContain("Payment was due");
+  });
+
+  it("keeps the overdue wording for a pay-in-full invoice past its day", () => {
+    const page = html(booking({ paymentPlan: "full", approved: true, state: "overdue" }));
+    expect(page).toContain("Payment was due Thu, Oct 29, 11:59 PM CT");
+    expect(page).not.toContain("Invoice due now");
+  });
+
+  it("shows the session day for the legacy one-payment plan", () => {
+    const page = html(booking({ paymentPlan: "scheduled", approved: true }));
+    expect(page).toContain("Payment due Thu, Oct 29, 11:59 PM CT");
+    expect(page).not.toContain("Invoice due now");
+  });
+
+  it("keeps the deposit wording", () => {
+    expect(html(booking({ paymentPlan: "deposit", approved: true }))).toContain("30% deposit due now");
+    expect(html(booking({ paymentPlan: "deposit", approved: false }))).toContain(
+      "30% deposit due once approved"
+    );
   });
 });

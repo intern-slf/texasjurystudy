@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { inflateSync } from "node:zlib";
 import { invoiceContent, invoiceView, type InvoiceRecord } from "@/lib/invoice";
 
 /* ---------------------------------------------------------------------------
@@ -18,6 +19,11 @@ function data({
   email = "jane@firm.com" as string | null,
   paidAt = null as string | null,
   voidedAt = null as string | null,
+  paymentPlan = "scheduled" as "deposit" | "full" | "scheduled",
+  approved = true,
+  depositPaidAt = null as string | null,
+  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full"; livemode: boolean }[],
+  withSlot = true,
 } = {}) {
   const content = invoiceContent({
     theCase: {
@@ -46,9 +52,13 @@ function data({
   return {
     invoice: invoiceView({
       record,
-      booking: { held_since: heldSince, paid_at: paidAt },
-      slot,
+      booking: { held_since: heldSince, paid_at: paidAt, deposit_paid_at: depositPaidAt },
+      slot: withSlot ? slot : null,
+      sessionTime: null,
       nowMs: Date.parse(ct("2026-10-22", "09:00")),
+      paymentPlan,
+      approved,
+      payments,
     }),
     ownerIds: ["firm-1"],
   };
@@ -56,7 +66,9 @@ function data({
 
 const mocks = vi.hoisted(() => ({
   isAdmin: { current: true },
+  payOnline: { current: false },
   syncInvoice: vi.fn(),
+  payments: vi.fn(),
   sendEmail: vi.fn<
     (opts: {
       to: string;
@@ -74,6 +86,12 @@ vi.mock("@/lib/requireAdmin", () => ({
   },
 }));
 vi.mock("@/lib/invoiceData", () => ({ syncInvoice: mocks.syncInvoice }));
+vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: mocks.payments }));
+vi.mock("@/lib/stripe", () => ({
+  onlinePaymentEnabled: () => mocks.payOnline.current,
+  stripeKeyIsLive: () => false,
+  deploymentIsLive: () => false,
+}));
 vi.mock("@/lib/mail", async () => ({
   ...(await vi.importActual<typeof import("@/lib/mail")>("@/lib/mail")),
   sendEmail: mocks.sendEmail,
@@ -84,10 +102,13 @@ const { emailInvoice } = await import("@/lib/actions/adminInvoice");
 describe("emailInvoice", () => {
   beforeEach(() => {
     mocks.isAdmin.current = true;
+    mocks.payOnline.current = false;
     mocks.syncInvoice.mockReset();
     mocks.syncInvoice.mockResolvedValue(data());
     mocks.sendEmail.mockReset();
     mocks.sendEmail.mockResolvedValue({ id: "m-1", threadId: "t-1", attachments: 1 });
+    mocks.payments.mockReset();
+    mocks.payments.mockResolvedValue([]);
   });
 
   it("emails the invoice to the address it's billed to, with the PDF attached", async () => {
@@ -177,5 +198,181 @@ describe("emailInvoice", () => {
     expect(html).not.toContain("checks payable");
     expect(html).not.toContain("<b>Doe</b>");
     expect(html).toContain("&lt;b&gt;Doe&lt;/b&gt; &amp; Co");
+  });
+
+  // pdf-lib deflates each page's drawing and writes each line of text in it as hex.
+  const pdfHas = (text: string) => {
+    const { attachments } = mocks.sendEmail.mock.calls[0][0];
+    const pdf = Buffer.from(attachments![0].contentBase64, "base64");
+    const hex = `<${Buffer.from(text, "latin1").toString("hex").toUpperCase()}>`;
+    const raw = pdf.toString("latin1");
+    for (let at = raw.indexOf("stream\n"); at !== -1; at = raw.indexOf("stream\n", at + 1)) {
+      const end = raw.indexOf("endstream", at);
+      try {
+        if (inflateSync(pdf.subarray(at + 7, end)).toString("latin1").includes(hex)) return true;
+      } catch {
+        // not a deflated stream
+      }
+    }
+    return false;
+  };
+
+  it("says on a paid invoice's PDF what it was paid with", async () => {
+    mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
+    mocks.payments.mockResolvedValue([
+      { status: "expired", method_type: null, method_brand: null, method_last4: null, livemode: false },
+      { status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242", livemode: false },
+    ]);
+    expect(await emailInvoice(CASE_ID)).toEqual({ ok: true, sentTo: "jane@firm.com" });
+    expect(pdfHas("Visa ending in 4242")).toBe(true);
+  });
+
+  it("still sends a paid invoice when its payments can't be read, without the line", async () => {
+    mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
+    mocks.payments.mockRejectedValue(new Error("db down"));
+    expect(await emailInvoice(CASE_ID)).toEqual({ ok: true, sentTo: "jane@firm.com" });
+    expect(pdfHas("Total paid")).toBe(true);
+    expect(pdfHas("Visa ending in 4242")).toBe(false);
+  });
+
+  it("doesn't offer online payment when the payments can't be read", async () => {
+    // A bank payment may be processing; an empty list would look like none is.
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit" }));
+    mocks.payments.mockRejectedValue(new Error("db down"));
+    expect(await emailInvoice(CASE_ID)).toEqual({ ok: true, sentTo: "jane@firm.com" });
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("You can pay online");
+    expect(html).toContain("View Invoice Online");
+    expect(html).not.toContain("View &amp; Pay Online");
+    expect(html).toContain("30% deposit due now");
+    expect(pdfHas("30% deposit due now")).toBe(true);
+  });
+
+  it("reads the payment rows for an unpaid invoice too, to say what's due now", async () => {
+    await emailInvoice(CASE_ID);
+    expect(mocks.payments).toHaveBeenCalledWith(CASE_ID);
+  });
+
+  it("asks for the 30% deposit and lays out the schedule on the 30/70 plan", async () => {
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit" }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Payment schedule");
+    expect(html).toContain("30% deposit");
+    expect(html).toContain("$510.00");
+    expect(html).toContain("70% balance");
+    expect(html).toContain("$1,190.00");
+    expect(html).toContain("is due now");
+    expect(html).toContain("30% deposit due now");
+    expect(html).toContain("Invoice total $1,700.00");
+    expect(html).toContain("You can pay online");
+    // The section label is letter-spaced, so check the rows instead.
+    expect(pdfHas("30% deposit due now")).toBe(true);
+    expect(pdfHas("Invoice total $1,700.00")).toBe(true);
+    expect(pdfHas("30% deposit (due now)")).toBe(true);
+    expect(pdfHas("70% balance (due Thu, Oct 29, 11:59 PM CT)")).toBe(true);
+    expect(pdfHas("Received so far")).toBe(true);
+    expect(pdfHas("Remaining balance")).toBe(true);
+  });
+
+  it("says the deposit is due when the case is approved, and offers no online payment yet", async () => {
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit", approved: false }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Once your case is approved");
+    expect(html).toContain("30% deposit");
+    expect(html).toContain("due when approved");
+    expect(html).not.toContain("You can pay online");
+    expect(pdfHas("30% deposit (due when approved)")).toBe(true);
+  });
+
+  it("says what's left once the deposit is in", async () => {
+    mocks.syncInvoice.mockResolvedValue(
+      data({
+        paymentPlan: "deposit",
+        payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit", livemode: false }],
+      })
+    );
+    mocks.payments.mockResolvedValue([{ status: "succeeded", amount_cents: 51000, payment_type: "deposit", livemode: false }]);
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Your deposit is received");
+    expect(html).toContain("Remaining balance");
+    expect(html).toContain("$1,190.00");
+    expect(html).toContain("30% deposit");
+    expect(html).toContain("(received)");
+    expect(pdfHas("30% deposit (received)")).toBe(true);
+  });
+
+  it("counts a check deposit an admin recorded on the booking", async () => {
+    mocks.syncInvoice.mockResolvedValue(
+      data({ paymentPlan: "deposit", depositPaidAt: ct("2026-10-21", "16:00") })
+    );
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Your deposit is received");
+    expect(html).toContain("$1,190.00");
+  });
+
+  it("leaves the payment schedule off a paid 30/70 invoice", async () => {
+    mocks.syncInvoice.mockResolvedValue(
+      data({ paymentPlan: "deposit", paidAt: ct("2026-10-21", "16:00") })
+    );
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Total paid");
+    expect(html).not.toContain("Payment schedule");
+    expect(html).not.toContain("Due now");
+    expect(pdfHas("30% deposit (due now)")).toBe(false);
+    expect(pdfHas("Received so far")).toBe(false);
+  });
+
+  it("asks for the whole invoice on the pay-in-full plan, with no 30/70 schedule", async () => {
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full" }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("Your invoice is ready to pay now");
+    expect(html).not.toContain("Payment schedule");
+    expect(html).not.toContain("30% deposit");
+    expect(html).toContain("$1,700.00");
+    expect(html).toContain("You can pay online");
+    expect(pdfHas("Payment due now")).toBe(true);
+  });
+
+  it("keeps the old one-payment wording for cases billed before installments", async () => {
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("Payment schedule");
+    expect(html).not.toContain("30% deposit");
+    expect(html).toContain("Please pay it by");
+    expect(pdfHas("30% deposit")).toBe(false);
+  });
+
+  it("offers online payment on a legacy one-payment invoice when nothing is on its way", async () => {
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "scheduled" }));
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).toContain("You can pay online");
+    expect(html).toContain("View &amp; Pay Online");
+  });
+
+  it("doesn't offer online payment on a legacy invoice while a bank payment is processing", async () => {
+    // The scheduled branch's own checks don't read the payment rows, so it
+    // could say "View & Pay Online" while the server refuses the payment.
+    mocks.payOnline.current = true;
+    mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "scheduled" }));
+    mocks.payments.mockResolvedValue([
+      { status: "processing", amount_cents: 170000, payment_type: "full", livemode: false },
+    ]);
+    await emailInvoice(CASE_ID);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    expect(html).not.toContain("You can pay online");
+    expect(html).toContain("View Invoice Online");
+    expect(html).not.toContain("View &amp; Pay Online");
+    expect(html).toContain("Please pay it by");
   });
 });

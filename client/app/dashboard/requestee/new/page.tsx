@@ -14,7 +14,7 @@ import {
   DEFAULT_DELIVERY_MODE,
   normalizeDeliveryMode,
 } from "@/lib/case/deliveryMode";
-import { baseRatePerHourCents, formatCents } from "@/lib/receipt-pricing";
+import { baseRatePerHourCents, calculateReceiptPrice, formatCents } from "@/lib/receipt-pricing";
 import { TEXAS_COUNTIES } from "@/lib/constants/texas-counties";
 import { catchmentSentence } from "@/lib/constants/offline-catchment";
 import { CaseFilters } from "@/lib/filter-utils";
@@ -28,6 +28,8 @@ import { describeSlot, type TimeSlot } from "@/lib/requesteeTimeSlots";
 import { formatDeadline, slotFitsHours } from "@/lib/slotBooking";
 import { deadlineForTimeframe } from "@/lib/case/deadline";
 import { centralDateTimeToISO } from "@/lib/timezone";
+import { balanceCentsFor, depositCentsFor, type PaymentPlan } from "@/lib/paymentSchedule";
+import { PRESENTER_DISCOUNT_PERCENT } from "@/lib/presenterDiscount";
 
 function VideoPlayer({ url, className = "" }: { url: string; className?: string }) {
   if (!url) {
@@ -171,6 +173,9 @@ export default function NewCasePage() {
   });
 
   const [caseId, setCaseId] = useState<string | null>(null);
+  // 30% at approval and the rest on the focus-group day, or the whole invoice
+  // at approval. Chosen before the case exists, saved with it.
+  const [paymentPlan, setPaymentPlan] = useState<PaymentPlan>("deposit");
   const [loading, setLoading] = useState(false);
   const [driveLink, setDriveLink] = useState("");
   const [driveLinkSaved, setDriveLinkSaved] = useState(false);
@@ -184,6 +189,14 @@ export default function NewCasePage() {
   // The admin's open time slots, for an online focus group. A picked slot is
   // booked straight after the case is saved.
   const [openSlots, setOpenSlots] = useState<TimeSlot[] | null>(null);
+  // From the same server call, so the wording never offers online payment
+  // while it's off. Off until the server says otherwise.
+  const [payOnline, setPayOnline] = useState(false);
+  // Whether presenting the case itself earns the presenter discount. Off
+  // until the server says otherwise, like payOnline.
+  const [presenterDiscountOn, setPresenterDiscountOn] = useState(false);
+  // The firm's own attorney presents the case. Chosen here, saved with it.
+  const [firmPresents, setFirmPresents] = useState(false);
   const [slotsError, setSlotsError] = useState<string | null>(null);
   const [slotId, setSlotId] = useState<string | null>(null);
   const [booking, setBooking] = useState<
@@ -202,7 +215,15 @@ export default function NewCasePage() {
 
   useEffect(() => {
     listOpenTimeSlots()
-      .then((result) => (result.ok ? setOpenSlots(result.slots) : setSlotsError(result.error)))
+      .then((result) => {
+        if (result.ok) {
+          setOpenSlots(result.slots);
+          setPayOnline(result.payOnline);
+          setPresenterDiscountOn(result.presenterDiscount);
+        } else {
+          setSlotsError(result.error);
+        }
+      })
       .catch(() => setSlotsError("Couldn't load the available times."));
   }, []);
 
@@ -325,6 +346,8 @@ export default function NewCasePage() {
 
         documentation_type: form.documentation_type, // Now explicitly handled
         status: "current",
+        payment_plan: paymentPlan,
+        firm_presents: firmPresents,
         // The date and hour are Central Time, the zone the firm is shown them in
         // everywhere else. new Date() read them in the browser's own zone.
         scheduled_at: usingSlot ? null : centralDateTimeToISO(form.scheduled_at),
@@ -589,7 +612,7 @@ export default function NewCasePage() {
                   <>
                     <p className="text-xs text-muted-foreground">
                       Times are Central Time. We hold the time you pick while we review your case. Payment is due
-                      within one working day; an invoice will follow from our team.
+                      by the end of your focus group&apos;s day.
                     </p>
                     <TimeSlotPicker
                       slots={openSlots}
@@ -837,9 +860,104 @@ export default function NewCasePage() {
                 },
               } as CaseFilters}
               discountPercent={promo?.percentOff ?? null}
+              presenterDiscountPercent={
+                presenterDiscountOn && firmPresents ? PRESENTER_DISCOUNT_PERCENT : null
+              }
             >
               <PromoCodeField value={promo} onChange={setPromo} disabled={loading} />
             </ReceiptPricingPreview>
+
+            {/* PAYMENT PLAN: nothing is charged now; the choice is saved with
+                the case and paid once it's approved. */}
+            {(() => {
+              const quote = calculateReceiptPrice(
+                {
+                  gender: filters.gender,
+                  race: filters.race,
+                  age: filters.age.min || filters.age.max
+                    ? { min: Number(filters.age.min) || 18, max: Number(filters.age.max) || 99 }
+                    : undefined,
+                  location: { state: filters.location.state, county: filters.location.county },
+                  political_affiliation: filters.political_affiliation,
+                  eligibility: {
+                    served_on_jury: filters.eligibility.served_on_jury || "Any",
+                    has_children: filters.eligibility.has_children || "Any",
+                    served_armed_forces: filters.eligibility.served_armed_forces || "Any",
+                    currently_employed: filters.eligibility.currently_employed || "Any",
+                  },
+                  socioeconomic: {
+                    marital_status: filters.socioeconomic.marital_status,
+                    education_level: filters.socioeconomic.education_level,
+                    family_income: filters.socioeconomic.family_income,
+                    availability: filters.socioeconomic.availability,
+                  },
+                } as CaseFilters,
+                form.hours_requested ? Number(form.hours_requested) : 1,
+                form.delivery_mode,
+                promo?.percentOff ?? null
+              );
+              const deposit = depositCentsFor(quote.totalCostCents);
+              const balance = balanceCentsFor(quote.totalCostCents);
+              return (
+                <fieldset className="space-y-3 rounded-2xl border bg-card p-5 shadow-sm">
+                  <legend className="px-1 text-sm font-semibold">How would you like to pay?</legend>
+                  <p className="text-xs text-muted-foreground">
+                    Nothing is charged now. Once your case is approved, you can pay the
+                    {paymentPlan === "deposit" ? " 30% deposit" : " full invoice"}
+                    {payOnline ? " online." : " by check."}
+                  </p>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                    <input
+                      type="radio"
+                      name="payment-plan"
+                      className="mt-1"
+                      checked={paymentPlan === "deposit"}
+                      onChange={() => setPaymentPlan("deposit")}
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold">30% deposit, then the balance</span>
+                      <span className="block text-sm text-muted-foreground">
+                        {formatCents(deposit)} when approved, then {formatCents(balance)} on the day of your focus group.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                    <input
+                      type="radio"
+                      name="payment-plan"
+                      className="mt-1"
+                      checked={paymentPlan === "full"}
+                      onChange={() => setPaymentPlan("full")}
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold">Pay in full</span>
+                      <span className="block text-sm text-muted-foreground">
+                        {formatCents(quote.totalCostCents)} when approved. Nothing more due later.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border p-4 has-[:checked]:border-primary has-[:checked]:bg-primary/5">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={firmPresents}
+                      onChange={(e) => setFirmPresents(e.target.checked)}
+                    />
+                    <span>
+                      <span className="block text-sm font-semibold">
+                        Our attorney will present the case
+                      </span>
+                      <span className="block text-sm text-muted-foreground">
+                        An attorney from your firm presents the case to the participants.
+                        {presenterDiscountOn
+                          ? ` Saves ${PRESENTER_DISCOUNT_PERCENT}% on this case.`
+                          : ""}
+                      </span>
+                    </span>
+                  </label>
+                </fieldset>
+              );
+            })()}
 
             {/* SAVE BUTTON */}
             <button onClick={createCaseAndUpload} disabled={loading} className="w-full py-5 bg-primary text-primary-foreground rounded-2xl font-bold text-lg shadow-xl hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-50">
@@ -862,7 +980,7 @@ export default function NewCasePage() {
                     <p className="mt-1 text-sm text-blue-800">
                       {booking.paid || !booking.dueAt
                         ? "Payment for this case has been received."
-                        : `Payment is due by ${formatDeadline(booking.dueAt)}. An invoice will follow from our team; if payment hasn't reached us by then, we may release the time.`}
+                        : `Payment is due by ${formatDeadline(booking.dueAt)}. You can view and pay the invoice from your case page.`}
                     </p>
                     <p className="mt-1 text-sm text-blue-800">
                       You can change or cancel it on your case page until we approve the case.

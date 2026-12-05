@@ -19,6 +19,9 @@ import { bookedMinutesBySlot, getBookingsForCases, getOpenSlots, slotsClosedToFi
 import { formatMinutes } from "@/lib/case/paidTime";
 import { sendSlotHeldEmail, sendSlotTeamNotice } from "@/lib/slotBookingEmails";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
+import { onlinePaymentEnabled } from "@/lib/stripe";
+import { presenterDiscountEnabled } from "@/lib/presenterDiscountServer";
 
 // A law firm's own booking actions. Every export starts with requireRequestee():
 // as server actions they can be called by anyone signed in, with any arguments.
@@ -50,12 +53,13 @@ type OwnCase = {
   deleted_at: string | null;
   delivery_mode: string | null;
   hours_requested: number | null;
+  payment_plan?: string | null;
 };
 
 async function loadOwnCase(caseId: string, userId: string): Promise<OwnCase | null> {
   const { data } = await supabaseAdmin
     .from("cases")
-    .select("id, title, user_id, requestee_id, admin_status, status, deleted_at, delivery_mode, hours_requested")
+    .select("id, title, user_id, requestee_id, admin_status, status, deleted_at, delivery_mode, hours_requested, payment_plan")
     .eq("id", caseId)
     .maybeSingle();
   if (!data || (data.user_id !== userId && data.requestee_id !== userId)) return null;
@@ -98,7 +102,9 @@ function revalidateBooking(caseId: string) {
    Only the slot's own fields, never anything about who booked the others.
 ========================= */
 
-export async function listOpenTimeSlots(): Promise<{ ok: true; slots: TimeSlot[] } | Failure> {
+export async function listOpenTimeSlots(): Promise<
+  { ok: true; slots: TimeSlot[]; payOnline: boolean; presenterDiscount: boolean } | Failure
+> {
   await requireRequestee();
   try {
     const now = Date.now();
@@ -106,7 +112,14 @@ export async function listOpenTimeSlots(): Promise<{ ok: true; slots: TimeSlot[]
       earliestBookableStart(now).toISOString(),
       new Date(now + SIX_MONTHS_MS).toISOString()
     );
-    return { ok: true, slots };
+    // The new-case form's wording: whether it may say "pay online", and
+    // whether presenting the case itself earns the presenter discount.
+    return {
+      ok: true,
+      slots,
+      payOnline: onlinePaymentEnabled(),
+      presenterDiscount: presenterDiscountEnabled(),
+    };
   } catch (err) {
     console.error("[listOpenTimeSlots] read failed:", err);
     return fail("Couldn't load the available times. Refresh the page to try again.");
@@ -115,8 +128,8 @@ export async function listOpenTimeSlots(): Promise<{ ok: true; slots: TimeSlot[]
 
 /* =========================
    BOOK, OR SWITCH TO, A TIME
-   A first booking starts the payment clock. Switching, or booking again after
-   cancelling, keeps the clock and any payment: payment belongs to the case.
+   Payment falls due at the end of the booked time's day. Switching, or booking
+   again after cancelling, keeps any payment: payment belongs to the case.
 ========================= */
 
 export async function chooseTimeSlot(
@@ -164,7 +177,7 @@ export async function chooseTimeSlot(
   const existing = (await getBookingsForCases([caseId])).get(caseId);
   const paid = !!existing?.paid_at;
   const heldSince = existing?.held_since ?? new Date(now).toISOString();
-  const due = paid ? null : paymentDueAt(heldSince).toISOString();
+  const due = paid ? null : paymentDueAt({ slot })!.toISOString();
   if (existing?.slot_id === slotId) return { ok: true, slot, paid, dueAt: due };
 
   // Its session's participants are invited, so the panel is chosen for the
@@ -215,8 +228,11 @@ export async function chooseTimeSlot(
         caseId,
         caseTitle: theCase.title,
         slot,
-        dueAt: paymentDueAt(heldSince),
+        dueAt: paymentDueAt({ slot })!,
         paid,
+        paymentPlan: theCase.payment_plan === "deposit" ? "deposit" : theCase.payment_plan === "full" ? "full" : "scheduled",
+        approved: theCase.admin_status === "approved" || theCase.admin_status === "submitted",
+        depositPaid: depositMarkerCounts(existing),
         hoursRequested: theCase.hours_requested,
       });
     } catch (err) {
@@ -234,7 +250,7 @@ export async function chooseTimeSlot(
         ["Case", theCase.title],
         ["Time", describeSlot(slot)],
         ...(switched ? ([["Previous time", describeSlot(switched)]] as Array<[string, string]>) : []),
-        ["Payment", paid ? "Already paid" : `Due ${formatDeadline(paymentDueAt(heldSince))}`],
+        ["Payment", paid ? "Already paid" : `Due ${formatDeadline(paymentDueAt({ slot })!)}`],
       ],
     });
   } catch (err) {

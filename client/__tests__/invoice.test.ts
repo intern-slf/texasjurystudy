@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  invoiceAmountDueNow,
   invoiceCheckPayable,
   invoiceContent,
+  invoiceFooterNote,
   invoiceView,
   isInvoiceable,
   issuedAtFor,
@@ -11,7 +13,6 @@ import {
   type InvoiceRecord,
 } from "@/lib/invoice";
 import { calculateReceiptPrice } from "@/lib/receipt-pricing";
-import { paymentDueAt } from "@/lib/slotBooking";
 import type { CaseFilters } from "@/lib/filter-utils";
 
 // October 2026 is Central Daylight Time (UTC-5).
@@ -145,6 +146,34 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
     expect(planInvoice({ record, content, theCase, booking })).toBe(expected);
   });
 
+  it("voids a cancelled case even after a deposit, unless it is already voided or fully paid", () => {
+    const cancelled = aCase({ admin_status: "rejected" });
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: unpaid, paymentMade: true })).toBe("void");
+    expect(
+      planInvoice({
+        record: aRecord(contentFor(), { voided_at: heldSince }),
+        content: contentFor(),
+        theCase: cancelled,
+        booking: unpaid,
+        paymentMade: true,
+      })
+    ).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: paid, paymentMade: true })).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: aCase(), booking: unpaid, paymentMade: true })).toBe("none");
+  });
+
+  it("revives a voided invoice when its case is restored, even after a deposit", () => {
+    const voided = aRecord(contentFor(), { voided_at: heldSince });
+    const approvedAgain = aCase();
+    const stillRejected = aCase({ admin_status: "rejected" });
+    expect(planInvoice({ record: voided, content: contentFor(), theCase: approvedAgain, booking: unpaid, paymentMade: true })).toBe("revise");
+    expect(planInvoice({ record: voided, content: contentFor(), theCase: stillRejected, booking: unpaid, paymentMade: true })).toBe("none");
+  });
+
+  it("still freezes an invoice that stands once a payment is made", () => {
+    expect(planInvoice({ record: aRecord(), content: changed, theCase: aCase(), booking: unpaid, paymentMade: true })).toBe("none");
+  });
+
   it("compares lines field by field, whatever order the database returns their keys in", () => {
     const content = contentFor(aCase({ filters: FILTERS }));
     const fromDb = {
@@ -158,55 +187,171 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
 describe("invoiceView: the kept invoice, with where payment stands now", () => {
   const record = aRecord();
   const at = (date: string, time: string) => Date.parse(ct(date, time));
+  const booking = { held_since: heldSince, paid_at: null };
+  const view = (over: Partial<Parameters<typeof invoiceView>[0]> = {}) =>
+    invoiceView({ record, booking, slot, sessionTime: null, nowMs: at("2026-10-22", "09:00"), ...over });
 
-  it("is unpaid, due 24 working hours after the hold", () => {
-    const view = invoiceView({ record, booking: { held_since: heldSince, paid_at: null }, slot, nowMs: at("2026-10-22", "09:00") });
-    expect(view).toMatchObject({ number: "INV-2026-0007", issuedAt: heldSince, status: "unpaid", totalCents: 170_000 });
-    expect(view.dueAt).toBe(paymentDueAt(heldSince).toISOString());
+  it("is unpaid, due at the end of the held time's day", () => {
+    expect(view()).toMatchObject({ number: "INV-2026-0007", issuedAt: heldSince, status: "unpaid", totalCents: 170_000 });
+    expect(view().dueAt).toBe(new Date(ct("2026-10-29", "23:59")).toISOString());
   });
 
-  it("is overdue once the deadline passes, or the time comes unpaid", () => {
-    const booking = { held_since: heldSince, paid_at: null };
-    expect(invoiceView({ record, booking, slot, nowMs: at("2026-10-22", "15:00") }).status).toBe("overdue");
-    expect(invoiceView({ record, booking, slot, nowMs: at("2026-10-29", "09:00") }).status).toBe("overdue");
+  it("is due at the end of the session's day once the case is in one", () => {
+    expect(view({ sessionTime: { sessionDate: "2026-10-30" } }).dueAt).toBe(new Date(ct("2026-10-30", "23:59")).toISOString());
+    expect(view({ booking: null, slot: null, sessionTime: { sessionDate: "2026-10-30" } }).dueAt).toBe(
+      new Date(ct("2026-10-30", "23:59")).toISOString()
+    );
+  });
+
+  it("is still unpaid on the day itself, and overdue once it's over", () => {
+    expect(view({ nowMs: at("2026-10-29", "13:00") }).status).toBe("unpaid");
+    expect(view({ nowMs: at("2026-10-29", "23:59") }).status).toBe("overdue");
   });
 
   it("is paid once an admin marks it, with no due date", () => {
-    const view = invoiceView({ record, booking: { held_since: heldSince, paid_at: ct("2026-10-21", "16:00") }, slot, nowMs: 0 });
-    expect(view).toMatchObject({ status: "paid", paidAt: ct("2026-10-21", "16:00"), dueAt: null });
+    const paid = view({ booking: { held_since: heldSince, paid_at: ct("2026-10-21", "16:00") }, nowMs: 0 });
+    expect(paid).toMatchObject({ status: "paid", paidAt: ct("2026-10-21", "16:00"), dueAt: null });
   });
 
   it("is void, with nothing due, once voided", () => {
-    const view = invoiceView({
-      record: aRecord(contentFor(), { voided_at: heldSince }),
-      booking: { held_since: heldSince, paid_at: null },
-      slot,
-      nowMs: at("2026-10-23", "09:00"),
+    expect(view({ record: aRecord(contentFor(), { voided_at: heldSince }), nowMs: at("2026-10-23", "09:00") })).toMatchObject({
+      status: "void",
+      dueAt: null,
     });
-    expect(view).toMatchObject({ status: "void", dueAt: null });
   });
 
-  it("is unpaid with no due date without a held time", () => {
-    expect(invoiceView({ record, booking: null, slot: null, nowMs: 0 })).toMatchObject({ status: "unpaid", dueAt: null });
+  it("is unpaid with no due date until the case is scheduled", () => {
+    expect(view({ booking: null, slot: null, nowMs: 0 })).toMatchObject({ status: "unpaid", dueAt: null });
   });
 
   it("bills the firm by name, else by email", () => {
-    expect(invoiceView({ record, booking: null, slot: null, nowMs: 0 }).billedTo).toEqual({ name: "Jane Doe", email: "jane@firm.com" });
+    expect(view({ booking: null, slot: null }).billedTo).toEqual({ name: "Jane Doe", email: "jane@firm.com" });
     const noName = aRecord({ ...contentFor(), billed_to_name: null });
-    expect(invoiceView({ record: noName, booking: null, slot: null, nowMs: 0 }).billedTo.name).toBe("jane@firm.com");
+    expect(view({ record: noName, booking: null, slot: null }).billedTo.name).toBe("jane@firm.com");
+  });
+
+  it("counts only payments made in this deployment's Stripe mode", () => {
+    const sandboxDeposit = [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit" as const, livemode: false }];
+    const liveDeposit = [{ ...sandboxDeposit[0], livemode: true }];
+    const key = process.env.STRIPE_SECRET_KEY;
+    process.env.STRIPE_SECRET_KEY = "sk_live_test";
+    try {
+      // A sandbox deposit is not money received on the live invoice.
+      expect(view({ payments: sandboxDeposit })).toMatchObject({ paidCents: 0, depositPaid: false });
+      expect(view({ payments: liveDeposit })).toMatchObject({ paidCents: 51000, depositPaid: true });
+    } finally {
+      if (key === undefined) delete process.env.STRIPE_SECRET_KEY;
+      else process.env.STRIPE_SECRET_KEY = key;
+    }
   });
 });
 
 describe("invoiceCheckPayable: who to make a check out to", () => {
-  it("names Texas Jury Study at its mailing address while payment is owed", () => {
+  const due = ct("2026-10-29", "23:59");
+
+  it("names Texas Jury Study at its mailing address while payment is asked for", () => {
     const checks = { payee: "Texas Jury Study", addressLines: ["402 Simonton St", "Conroe, TX 77301"] };
-    expect(invoiceCheckPayable("unpaid")).toEqual(checks);
-    expect(invoiceCheckPayable("overdue")).toEqual(checks);
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: due })).toEqual(checks);
+    expect(invoiceCheckPayable({ status: "overdue", dueAt: due })).toEqual(checks);
   });
 
-  it("is left off once paid or void", () => {
-    expect(invoiceCheckPayable("paid")).toBeNull();
-    expect(invoiceCheckPayable("void")).toBeNull();
+  it("is left off before the case is scheduled, and once paid or void", () => {
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null })).toBeNull();
+    expect(invoiceCheckPayable({ status: "paid", dueAt: null })).toBeNull();
+    expect(invoiceCheckPayable({ status: "void", dueAt: null })).toBeNull();
+  });
+
+  it("is offered on the 30/70 and pay-in-full plans as soon as they are approved", () => {
+    const checks = { payee: "Texas Jury Study", addressLines: ["402 Simonton St", "Conroe, TX 77301"] };
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "deposit", approved: true })).toEqual(checks);
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "full", approved: true })).toEqual(checks);
+    // Nothing is owed yet before approval.
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "deposit", approved: false })).toBeNull();
+    expect(invoiceCheckPayable({ status: "unpaid", dueAt: null, paymentPlan: "full", approved: false })).toBeNull();
+  });
+
+  it("holds the balance's check instructions until the focus group has a day", () => {
+    expect(
+      invoiceCheckPayable({
+        status: "unpaid",
+        dueAt: null,
+        paymentPlan: "deposit",
+        approved: true,
+        depositPaid: true,
+      })
+    ).toBeNull();
+    expect(
+      invoiceCheckPayable({
+        status: "unpaid",
+        dueAt: due,
+        paymentPlan: "deposit",
+        approved: true,
+        depositPaid: true,
+      })
+    ).not.toBeNull();
+  });
+});
+
+describe("invoiceAmountDueNow: what the invoice asks for now", () => {
+  const base = {
+    status: "unpaid" as const,
+    approved: true,
+    paymentPlan: "deposit" as const,
+    totalCents: 170000,
+    depositCents: 51000,
+    depositPaid: false,
+    paidCents: 0,
+    remainingCents: 170000,
+  };
+
+  it("asks for the deposit first, then the remaining balance", () => {
+    expect(invoiceAmountDueNow(base)).toBe(51000);
+    expect(invoiceAmountDueNow({ ...base, approved: false })).toBe(170000);
+    expect(invoiceAmountDueNow({ ...base, depositPaid: true, paidCents: 51000, remainingCents: 119000 })).toBe(119000);
+    expect(invoiceAmountDueNow({ ...base, paidCents: 51000, remainingCents: 119000 })).toBe(119000);
+  });
+
+  it("asks for the whole invoice on the pay-in-full plan and for legacy cases", () => {
+    expect(invoiceAmountDueNow({ ...base, paymentPlan: "full" })).toBe(170000);
+    expect(invoiceAmountDueNow({ ...base, paymentPlan: "scheduled" })).toBe(170000);
+  });
+
+  it("keeps the total once paid or void", () => {
+    expect(invoiceAmountDueNow({ ...base, status: "paid" })).toBe(170000);
+    expect(invoiceAmountDueNow({ ...base, status: "void" })).toBe(170000);
+  });
+});
+
+describe("invoiceFooterNote: the payment schedule in words", () => {
+  const base = {
+    status: "unpaid" as const,
+    dueAt: ct("2026-10-29", "23:59"),
+    approved: true,
+    paymentPlan: "deposit" as const,
+    depositCents: 51000,
+    balanceCents: 119000,
+    depositPaid: false,
+    remainingCents: 170000,
+  };
+
+  it("asks for the deposit, then the balance on the focus-group day", () => {
+    expect(invoiceFooterNote(base)).toContain("Your 30% deposit ($510.00) is due now");
+    expect(invoiceFooterNote(base)).toContain("the remaining $1,190.00 is due on the day of your focus group");
+    expect(invoiceFooterNote({ ...base, approved: false })).toContain("Once approved, 30% ($510.00) is due");
+    expect(invoiceFooterNote({ ...base, depositPaid: true, remainingCents: 119000 })).toContain(
+      "Deposit received. The remaining $1,190.00 is due by"
+    );
+  });
+
+  it("says the pay-in-full plan is due on approval, not the focus-group day", () => {
+    expect(invoiceFooterNote({ ...base, paymentPlan: "full" })).toContain("ready to pay now");
+    expect(invoiceFooterNote({ ...base, paymentPlan: "full", approved: false })).toContain(
+      "Once your case is approved, your invoice is due"
+    );
+  });
+
+  it("keeps the old one-payment wording for legacy cases", () => {
+    expect(invoiceFooterNote({ ...base, paymentPlan: "scheduled" })).toContain("Payment is due by");
   });
 });
 

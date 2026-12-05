@@ -64,8 +64,10 @@ function caseButton(caseId: string, label: string): string {
 }
 
 /**
- * To the firm: its time is held, and payment is due by the deadline. `paid` when
- * the case was already paid for (an admin re-booking it), so it isn't asked again.
+ * To the firm: its time is held. On the 30/70 plan the 30% deposit is due once
+ * the case is approved, and the balance by the end of this day. `paid` when
+ * the case was already paid for (an admin re-booking it), so it isn't asked
+ * again.
  */
 export async function sendSlotHeldEmail(args: {
   to: string;
@@ -74,10 +76,20 @@ export async function sendSlotHeldEmail(args: {
   slot: Slot;
   dueAt: Date;
   paid?: boolean;
+  /** Deposit: 30% on approval, 70% this day. Full: the whole invoice on approval. */
+  paymentPlan?: "deposit" | "full" | "scheduled";
+  /** The case is approved, so an installment is due now. */
+  approved?: boolean;
+  depositPaid?: boolean;
   /** The case's hours: what it takes of the slot, which other firms can share. */
   hoursRequested?: number | null;
 }): Promise<void> {
   const hours = formatMinutes(paidMinutes(args.hoursRequested));
+  const installment = args.paymentPlan === "deposit";
+  const fullPlan = args.paymentPlan === "full" && !args.paid;
+  const fullPlanDue = fullPlan && args.approved !== false;
+  const depositDue = installment && !args.paid && !args.depositPaid;
+  const dueNow = depositDue && args.approved !== false;
   const html = emailWrapper(`
     <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1e3a8a;">Your Focus Group Time Is Held</h2>
     <p style="margin:0 0 20px;font-size:15px;color:#475569;">
@@ -86,15 +98,45 @@ export async function sendSlotHeldEmail(args: {
     ${detailTable([
       ["Case", args.caseTitle],
       ["Time", describeSlotLong(args.slot)],
-      ["Payment", args.paid ? "Received, thank you" : `Due ${formatDeadline(args.dueAt)}`],
+      [
+        "Payment",
+        args.paid
+          ? "Received, thank you"
+          : fullPlan
+            ? fullPlanDue
+              ? "Due now"
+              : "Due once your case is approved"
+            : dueNow
+              ? "30% deposit due now; balance due this day"
+              : depositDue
+                ? `30% deposit due once approved; balance due ${formatDeadline(args.dueAt)}`
+                : `Due ${formatDeadline(args.dueAt)}`,
+      ],
     ])}
     ${
       args.paid
         ? ""
-        : notice(
-            `An invoice will follow from our team. Please pay it by <strong>${escHtml(formatDeadline(args.dueAt))}</strong> to keep this time; if payment hasn't reached us by then, we may release it to another firm.`,
-            "warn"
-          )
+        : fullPlan
+          ? fullPlanDue
+            ? notice(
+                "Your invoice is due now that your case is approved. You can view and pay it from your case page."
+              )
+            : notice(
+                "Once your case is approved, your invoice is due. You can view and pay it from your case page."
+              )
+          : dueNow
+          ? notice(
+              `Your <strong>30% deposit</strong> is due now that your case is approved. The remaining 70% is due by <strong>${escHtml(formatDeadline(args.dueAt))}</strong>, the end of your focus group's day. You can pay both from your invoice.`
+            )
+          : depositDue
+            ? notice(
+                `Once your case is approved, your <strong>30% deposit</strong> is due. The remaining 70% is due by <strong>${escHtml(formatDeadline(args.dueAt))}</strong>, the end of your focus group's day. You can pay both from your invoice.`
+              )
+            : notice(
+                `Please pay ${
+                  installment ? "the remaining balance" : "the invoice"
+                } by <strong>${escHtml(formatDeadline(args.dueAt))}</strong>, the end of your focus group's day. You can view and pay it from your case page.`
+              )
     }
     ${notice(
       `You can change or cancel this time from your case page until we approve the case. After that, email us at <a href="mailto:${SUPPORT_EMAIL}" style="color:#1e3a8a;">${SUPPORT_EMAIL}</a> to change it.`

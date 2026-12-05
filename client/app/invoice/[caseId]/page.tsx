@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/server";
 import { syncInvoice } from "@/lib/invoiceData";
 import {
   INVOICE_STATUS_LABEL,
+  invoiceAmountDueNow,
   invoiceCheckPayable,
   invoiceFooterNote,
   invoiceTotalLabel,
@@ -18,6 +19,12 @@ import { LEGAL_ENTITY, MAILING_ADDRESS, SUPPORT_EMAIL } from "@/lib/legal-consta
 import Logo from "@/components/Logo";
 import PrintInvoiceButton from "@/components/PrintInvoiceButton";
 import EmailInvoiceButton from "@/components/EmailInvoiceButton";
+import PayInvoiceButton from "@/components/PayInvoiceButton";
+import PaymentNotice from "@/components/PaymentNotice";
+import { getInvoicePayments } from "@/lib/invoicePaymentData";
+import { invoicePaidWith, onlinePaymentBlock, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import { onlinePaymentEnabled } from "@/lib/stripe";
+import type { PaymentKind } from "@/lib/paymentSchedule";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -48,9 +55,20 @@ export const metadata: Metadata = { title: `Invoice – ${LEGAL_ENTITY}` };
  * the service role, so it checks for itself, by public.roles, that the caller
  * is an admin or the firm whose case it is. Admins can also email it to the
  * firm from here (EmailInvoiceButton), unless it's void.
+ *
+ * While it's owed, the firm can pay it online (PayInvoiceButton → Stripe
+ * Checkout), once STRIPE_SECRET_KEY is set. Stripe sends them back here with
+ * ?payment=done or ?payment=cancelled; the webhook, not this page, marks it paid.
  */
-export default async function InvoicePage({ params }: { params: Promise<{ caseId: string }> }) {
+export default async function InvoicePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ caseId: string }>;
+  searchParams?: Promise<{ payment?: string; kind?: string }>;
+}) {
   const { caseId } = await params;
+  const { payment: returnedFrom, kind: returnedKind } = (await searchParams) ?? {};
   const supabase = await createClient();
   const {
     data: { user },
@@ -94,7 +112,99 @@ export default async function InvoicePage({ params }: { params: Promise<{ caseId
 
   const paid = invoice.status === "paid";
   const voided = invoice.status === "void";
-  const checks = invoiceCheckPayable(invoice.status);
+  const checks = invoiceCheckPayable(invoice);
+
+  const payOnline = onlinePaymentEnabled();
+  // Read even with online payment off, so a paid invoice still says what it was paid with.
+  // A failed read only hides the Pay button and that line: the invoice itself still shows.
+  const payments: InvoicePaymentRow[] | null = await getInvoicePayments(caseId).catch((err) => {
+    console.error("[invoice page] couldn't read online payments:", err);
+    return null;
+  });
+  const blockFor = (kind: PaymentKind) =>
+    payments ? onlinePaymentBlock(invoice, payments, kind) : ("unavailable" as const);
+  // The page runs in one Stripe mode: a sandbox payment says nothing about a
+  // live invoice, nor the reverse.
+  const modeRows = payments ? sameModeRows(payments) : null;
+  const paidWith = paid ? invoicePaidWith(modeRows) : null;
+  const underway = modeRows
+    ? modeRows.some((p) => p.status === "review")
+      ? "review"
+      : modeRows.some((p) => p.status === "processing")
+        ? "processing"
+        : null
+    : null;
+  const processing = underway === "processing";
+  const inReview = underway === "review";
+  // Paid by card but not recorded yet: the webhook usually lands within seconds,
+  // so PaymentNotice refreshes the page until it does.
+  const returnedDeposit = returnedKind === "deposit";
+  const returnedBalance = returnedKind === "balance";
+  // Every kind needs the page to refresh until its webhook lands; the notice
+  // above says which payment is being recorded.
+  const recording = !paid && !processing && !inReview && returnedFrom === "done";
+  const notice = paid
+    ? returnedFrom === "done"
+      ? { tone: "success" as const, text: "Thank you — your payment was received." }
+      : null
+    : inReview
+      ? {
+          tone: "info" as const,
+          text: `Thank you — we've received your payment and are checking it against this invoice before marking it paid. We'll be in touch; questions? Email ${SUPPORT_EMAIL}.`,
+        }
+      : processing
+        ? {
+            tone: "info" as const,
+            text: "A bank payment for this invoice is on its way. Bank transfers usually take about 4 working days to clear; this invoice will show as paid once it does.",
+          }
+        : returnedDeposit && returnedFrom === "done"
+          ? {
+              tone: "success" as const,
+              text: invoice.depositPaid
+                ? `Thank you — your 30% deposit was received. The remaining ${formatCents(invoice.remainingCents)} is due ${
+                    invoice.dueAt ? `by ${formatDeadline(invoice.dueAt)}` : "on the day of your focus group"
+                  }.`
+                : "Thank you — we've received your deposit. It will show here once it's recorded.",
+            }
+          : returnedBalance && returnedFrom === "done"
+            ? {
+                tone: "success" as const,
+                text: "Thank you — we've received your balance payment. It will show here once it's recorded.",
+              }
+            : recording
+              ? {
+                  tone: "info" as const,
+                  text: `Thank you — we're recording your payment. This page updates on its own; if it still says unpaid after a few minutes, email ${SUPPORT_EMAIL}.`,
+                }
+              : returnedFrom === "cancelled"
+                ? { tone: "neutral" as const, text: "Payment cancelled. Nothing was charged." }
+                : null;
+
+  // The firm can pay the installment that's due, or the whole invoice up
+  // front. A paid deposit leaves just the balance, once the focus group has a
+  // day to be due on.
+  const paymentButtons = (placement: "toolbar" | "footer") => {
+    if (invoice.status === "paid" || invoice.status === "void") return null;
+    const button = (kind: PaymentKind, label: string) => (
+      <PayInvoiceButton key={kind} caseId={caseId} amountLabel={label} kind={kind} placement={placement} />
+    );
+    if (invoice.paymentPlan === "deposit") {
+      if (invoice.depositPaid) {
+        return blockFor("balance") === null
+          ? button("balance", formatCents(invoice.remainingCents))
+          : null;
+      }
+      return (
+        <>
+          {blockFor("deposit") === null && button("deposit", formatCents(invoice.depositCents))}
+          {blockFor("full") === null && button("full", formatCents(invoice.totalCents))}
+        </>
+      );
+    }
+    // The pay-in-full plan is due once approved; legacy "scheduled" invoices
+    // stay due on the focus-group day, as they always were.
+    return blockFor("full") === null ? button("full", formatCents(invoice.remainingCents)) : null;
+  };
 
   return (
     <div className="mx-auto w-full max-w-[8.5in] space-y-4 print:max-w-none print:space-y-0">
@@ -104,9 +214,16 @@ export default async function InvoicePage({ params }: { params: Promise<{ caseId
           {role === "admin" && !voided && invoice.billedTo.email && (
             <EmailInvoiceButton caseId={caseId} to={invoice.billedTo.email} />
           )}
+          {role === "requestee" && payOnline && paymentButtons("toolbar")}
           <PrintInvoiceButton fileName={`Invoice ${invoice.number} – ${LEGAL_ENTITY}`} />
         </div>
       </div>
+
+      <PaymentNotice
+        notice={notice}
+        focusOnLoad={returnedFrom === "done" || returnedFrom === "cancelled"}
+        waitForPaid={recording}
+      />
 
       {/* The sheet keeps its own light colors, so the paper looks the same in dark mode. */}
       <article className="invoice-sheet flex min-h-[11in] flex-col bg-white text-slate-900 shadow-lg ring-1 ring-slate-200 print:min-h-[10.9in] print:shadow-none print:ring-0">
@@ -141,7 +258,17 @@ export default async function InvoicePage({ params }: { params: Promise<{ caseId
             </p>
             <p>Issued {formatCentralDate(invoice.issuedAt)}</p>
             {paid && invoice.paidAt && <p>Paid {formatCentralDate(invoice.paidAt)}</p>}
-            {!paid && invoice.dueAt && <p>Due {formatDeadline(invoice.dueAt)}</p>}
+            {paidWith && <p>{paidWith}</p>}
+          {!paid &&
+            (invoice.depositPaid ? (
+              invoice.dueAt ? <p>Balance due {formatDeadline(invoice.dueAt)}</p> : <p>Deposit received</p>
+            ) : invoice.paymentPlan === "deposit" ? (
+              invoice.approved ? <p>Deposit due now</p> : null
+            ) : invoice.paymentPlan === "full" ? (
+              invoice.approved ? <p>Payment due now</p> : null
+            ) : (
+              invoice.dueAt && <p>Due {formatDeadline(invoice.dueAt)}</p>
+            ))}
           </div>
         </section>
 
@@ -174,12 +301,63 @@ export default async function InvoicePage({ params }: { params: Promise<{ caseId
             </tbody>
           </table>
 
-          <div className="mt-6 flex items-center justify-between gap-4 rounded-xl bg-blue-50 px-6 py-5 sm:px-7">
-            <p className="font-bold text-blue-600">{invoiceTotalLabel(invoice.status)}</p>
-            <p className={`text-2xl font-bold text-blue-600 sm:text-3xl ${voided ? "line-through opacity-60" : ""}`}>
-              {formatCents(invoice.totalCents)}
-            </p>
-          </div>
+          {(() => {
+            // Once part of the invoice is in, the big figure is what's left,
+            // not the total, and the label says so.
+            const partlyPaid = invoice.paymentPlan === "deposit" && !paid && !voided && invoice.paidCents > 0;
+            const amountDueNow = invoiceAmountDueNow(invoice);
+            return (
+              <div className="mt-6 flex items-center justify-between gap-4 rounded-xl bg-blue-50 px-6 py-5 sm:px-7">
+                <p className="font-bold text-blue-600">
+                  {partlyPaid ? "Remaining balance" : invoiceTotalLabel(invoice)}
+                </p>
+                <div className="text-right">
+                  {amountDueNow !== invoice.totalCents && (
+                    <p className="text-xs font-medium text-blue-500">
+                      Invoice total {formatCents(invoice.totalCents)}
+                    </p>
+                  )}
+                  <p className={`text-2xl font-bold text-blue-600 sm:text-3xl ${voided ? "line-through opacity-60" : ""}`}>
+                    {formatCents(amountDueNow)}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
+          {invoice.paymentPlan === "deposit" && invoice.status !== "paid" && invoice.status !== "void" && (
+            <div className="mt-4 rounded-xl border border-slate-200 px-6 py-5 sm:px-7">
+              <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Payment schedule</p>
+              <dl className="mt-3 space-y-2 text-sm">
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-slate-600">
+                    30% deposit
+                    <span className="ml-2 text-xs font-semibold text-slate-500">
+                      {invoice.depositPaid ? "Received" : invoice.approved ? "Due now" : "Due when approved"}
+                    </span>
+                  </dt>
+                  <dd className="font-semibold">{formatCents(invoice.depositCents)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-slate-600">
+                    70% balance
+                    <span className="ml-2 text-xs font-semibold text-slate-500">
+                      {invoice.dueAt ? `Due ${formatDeadline(invoice.dueAt)}` : "Due on focus-group day"}
+                    </span>
+                  </dt>
+                  <dd className="font-semibold">{formatCents(invoice.balanceCents)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4 border-t border-slate-200 pt-2">
+                  <dt className="text-slate-600">Received so far</dt>
+                  <dd className="font-semibold">{formatCents(invoice.paidCents)}</dd>
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="font-bold text-slate-800">Remaining balance</dt>
+                  <dd className="font-bold text-slate-800">{formatCents(invoice.remainingCents)}</dd>
+                </div>
+              </dl>
+            </div>
+          )}
 
           {checks && (
             <div className="mt-8 text-sm text-slate-700">
@@ -205,6 +383,9 @@ export default async function InvoicePage({ params }: { params: Promise<{ caseId
           </p>
         </footer>
       </article>
+
+      {/* The same button again where the invoice ends, so it's there once the firm has read it. */}
+      {role === "requestee" && payOnline && paymentButtons("footer")}
     </div>
   );
 }

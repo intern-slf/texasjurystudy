@@ -7,6 +7,7 @@ import { requireAdmin } from "@/lib/requireAdmin";
 import { centralDateTimeToISO } from "@/lib/timezone";
 import { revalidatePath } from "next/cache";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
+import { onlinePaymentEnabled } from "@/lib/stripe";
 
 // Every export here is an admin action, and starts with requireAdmin(): as server
 // actions they can be called by anyone signed in, with any case's id. RLS doesn't stop
@@ -21,7 +22,7 @@ export async function approveCaseAction(caseId: string) {
     .from("cases")
     .update({ admin_status: "approved" })
     .eq("id", caseId)
-    .select("title, user_id, filters, hours_requested")
+    .select("title, user_id, filters, hours_requested, payment_plan")
     .single();
 
   if (error) {
@@ -44,9 +45,26 @@ export async function approveCaseAction(caseId: string) {
       console.error("[approveCaseAction] supabaseAdmin call failed:", e);
     }
 
+    // Approval bills the case: number its invoice now, in the order cases are
+    // billed, so the email can say what is due now and later.
+    const invoiceData = await syncInvoiceQuietly(caseId);
+
     if (requesteeEmail) {
       try {
-        await sendApprovalEmail(requesteeEmail, updatedCase.title);
+        const invoice = invoiceData?.invoice;
+        await sendApprovalEmail(
+          requesteeEmail,
+          updatedCase.title,
+          invoice
+            ? {
+                plan: invoice.paymentPlan,
+                depositCents: invoice.depositCents,
+                balanceCents: invoice.balanceCents,
+                totalCents: invoice.totalCents,
+                payOnline: onlinePaymentEnabled(),
+              }
+            : undefined
+        );
         console.log("[approveCaseAction] Approval email sent to:", requesteeEmail);
       } catch (emailErr) {
         console.error("[approveCaseAction] Failed to send approval email:", emailErr);
@@ -54,10 +72,10 @@ export async function approveCaseAction(caseId: string) {
     } else {
       console.error("[approveCaseAction] No email found for user_id:", updatedCase.user_id);
     }
+  } else {
+    await syncInvoiceQuietly(caseId);
   }
 
-  // Approval bills the case: number its invoice now, in the order cases are billed.
-  await syncInvoiceQuietly(caseId);
   revalidatePath("/dashboard/Admin");
 }
 

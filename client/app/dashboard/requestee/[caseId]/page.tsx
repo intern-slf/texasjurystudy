@@ -10,9 +10,15 @@ import AddParticipantRequestee from "@/components/AddParticipantRequestee";
 import ReceiptPricingPreview from "@/components/ReceiptPricingPreview";
 import CaseDiscountControl from "@/components/CaseDiscountControl";
 import { getCaseDiscountState } from "@/lib/caseDiscountData";
+import { syncInvoice } from "@/lib/invoiceData";
+import { getInvoicePayments } from "@/lib/invoicePaymentData";
+import { onlinePaymentBlock, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import type { PaymentKind } from "@/lib/paymentSchedule";
+import { onlinePaymentEnabled } from "@/lib/stripe";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import BackButton from "@/components/BackButton";
+import { presenterDiscountFor } from "@/lib/presenterDiscountServer";
 import CaseTimeSlotCard from "@/components/CaseTimeSlotCard";
 import { caseSessionTime, type CaseSessionRow } from "@/lib/case/caseSessionTime";
 import { formatCentralDate, formatCentralDateTime, formatSessionDate } from "@/lib/timezone";
@@ -28,6 +34,7 @@ import {
   LinkIcon,
   AlertCircle,
   Briefcase,
+  CreditCard,
   Hourglass,
   MapPin,
   Receipt,
@@ -57,6 +64,7 @@ export default async function RequesteeCaseDetailPage({
       scheduled_at, admin_scheduled_at, session_completion_timeframe, preferred_day,
       documentation_type, filters, created_at, parent_case_id, hours_requested,
       case_type, focus_group_type, county, participants_from_county, delivery_mode,
+      firm_presents,
       session_cases (start_time, end_time, sessions (session_date))
     `)
     .eq("id", caseId)
@@ -107,6 +115,36 @@ export default async function RequesteeCaseDetailPage({
   const filters = c.filters as CaseFilters | null;
   // The invoice is linked once the case is approved.
   const hasInvoice = admin_status === "approved" || admin_status === "submitted";
+  // Paying happens on the invoice page, so the firm sees what it's paying for
+  // first. The button is offered on exactly the terms that page would take
+  // payment: the same invoice view and payments, and the same
+  // onlinePaymentBlock for the installment that's next. Any read failing only
+  // hides the button; the case page itself still renders.
+  let canPayOnline = false;
+  if (hasInvoice && onlinePaymentEnabled()) {
+    const [invoiceData, payments] = await Promise.all([
+      syncInvoice(c.id, Date.now()).catch((err) => {
+        console.error("[requestee case page] couldn't read the invoice:", err);
+        return null;
+      }),
+      getInvoicePayments(c.id).catch((err): InvoicePaymentRow[] | null => {
+        console.error("[requestee case page] couldn't read online payments:", err);
+        return null;
+      }),
+    ]);
+    const invoice = invoiceData?.invoice ?? null;
+    if (invoice && payments) {
+      // The 30/70 plan asks for the deposit until it's in, then the balance;
+      // the pay-in-full plan and legacy one-payment invoices ask for it all.
+      const nextKind: PaymentKind =
+        invoice.paymentPlan === "deposit"
+          ? invoice.depositPaid
+            ? "balance"
+            : "deposit"
+          : "full";
+      canPayOnline = onlinePaymentBlock(invoice, payments, nextKind) === null;
+    }
+  }
 
   function StatusBadge() {
     if (status === "previous") return <Badge variant="secondary">Past</Badge>;
@@ -141,18 +179,27 @@ export default async function RequesteeCaseDetailPage({
             <div className="flex items-center gap-2 flex-wrap mb-2">
               <StatusBadge />
               <ScheduleBadge />
+              {hasInvoice && discountState?.paid && <Badge className="bg-green-600 text-white">Invoice paid</Badge>}
             </div>
             <div className="flex flex-wrap items-start justify-between gap-3">
               <h1 className="text-3xl font-bold tracking-tight">{c.title}</h1>
               {/* Once approved, in person or online. A held time links to it from its own box too. */}
               {hasInvoice && (
-                <Link
-                  href={`/invoice/${c.id}`}
-                  className={buttonVariants({ variant: "outline", size: "sm" })}
-                >
-                  <Receipt className="h-4 w-4" aria-hidden="true" />
-                  View invoice
-                </Link>
+                <div className="flex flex-wrap gap-2">
+                  {canPayOnline && (
+                    <Link href={`/invoice/${c.id}`} className={buttonVariants({ size: "sm" })}>
+                      <CreditCard className="h-4 w-4" aria-hidden="true" />
+                      Pay invoice
+                    </Link>
+                  )}
+                  <Link
+                    href={`/invoice/${c.id}`}
+                    className={buttonVariants({ variant: "outline", size: "sm" })}
+                  >
+                    <Receipt className="h-4 w-4" aria-hidden="true" />
+                    View invoice
+                  </Link>
+                </div>
               )}
             </div>
             <p className="text-sm text-muted-foreground mt-1">
@@ -235,6 +282,16 @@ export default async function RequesteeCaseDetailPage({
                 <p className="text-sm font-semibold">{c.county as string}</p>
               </div>
             )}
+            {/* Always shown: every case has a presenter, and leaving it out would
+                read as Texas Jury Study by omission. */}
+            <div className="bg-white border rounded-xl p-4 space-y-1">
+              <p className="text-xs text-muted-foreground font-medium flex items-center gap-1">
+                <UserCheck className="h-3.5 w-3.5" /> Who presents
+              </p>
+              <p className="text-sm font-semibold">
+                {c.firm_presents ? "The firm's attorney" : "Texas Jury Study"}
+              </p>
+            </div>
             {c.participants_from_county && (
               <div className="bg-white border rounded-xl p-4 space-y-1">
                 <p className="text-xs text-muted-foreground font-medium flex items-center gap-1">
@@ -339,6 +396,7 @@ export default async function RequesteeCaseDetailPage({
                 hoursRequested={c.hours_requested}
                 deliveryMode={c.delivery_mode as string | null}
                 discountPercent={discountState?.discount?.percentOff ?? null}
+                presenterDiscountPercent={presenterDiscountFor(c)}
                 invoiceHref={hasInvoice ? `/invoice/${c.id}` : undefined}
               >
                 <CaseDiscountControl

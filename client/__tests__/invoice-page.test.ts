@@ -41,13 +41,26 @@ const record = (overrides: Partial<InvoiceRecord> = {}): InvoiceRecord => ({
   ...overrides,
 });
 
-function data({ paidAt = null as string | null, voidedAt = null as string | null, ownerIds = ["firm-1"] } = {}) {
+function data({
+  paidAt = null as string | null,
+  voidedAt = null as string | null,
+  ownerIds = ["firm-1"],
+  paymentPlan = "scheduled" as "deposit" | "full" | "scheduled",
+  approved = true,
+  booking = {} as { deposit_paid_at?: string | null; slot?: typeof slot | null },
+  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full"; livemode: boolean }[],
+  nowMs = Date.parse(ct("2026-10-22", "09:00")),
+} = {}) {
   return {
     invoice: invoiceView({
       record: record({ voided_at: voidedAt }),
-      booking: { held_since: heldSince, paid_at: paidAt },
-      slot,
-      nowMs: Date.parse(ct("2026-10-22", "09:00")),
+      booking: { held_since: heldSince, paid_at: paidAt, deposit_paid_at: booking.deposit_paid_at ?? null },
+      slot: booking.slot === undefined ? slot : booking.slot,
+      sessionTime: null,
+      nowMs,
+      paymentPlan,
+      approved,
+      payments,
     }),
     ownerIds,
   };
@@ -60,9 +73,12 @@ const mocks = vi.hoisted(() => ({
   user: { current: null as { id: string } | null },
   role: { current: null as string | null },
   syncInvoice: vi.fn(),
+  payOnline: { current: false },
+  payments: { current: [] as Record<string, unknown>[] },
 }));
 
 vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
   redirect: (url: string) => {
     throw new RedirectError(url);
   },
@@ -87,6 +103,15 @@ vi.mock("@/components/PrintInvoiceButton", () => ({
 vi.mock("@/components/EmailInvoiceButton", () => ({
   default: ({ to }: { to: string }) => `[email to: ${to}]`,
 }));
+vi.mock("@/components/PayInvoiceButton", () => ({
+  default: ({ amountLabel }: { amountLabel: string }) => `[pay: ${amountLabel}]`,
+}));
+vi.mock("@/lib/stripe", () => ({
+  onlinePaymentEnabled: () => mocks.payOnline.current,
+  stripeKeyIsLive: () => false,
+  deploymentIsLive: () => false,
+}));
+vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: async () => mocks.payments.current }));
 
 describe("invoice page", () => {
   const params = Promise.resolve({ caseId: CASE_ID });
@@ -96,11 +121,14 @@ describe("invoice page", () => {
     mocks.role.current = "requestee";
     mocks.syncInvoice.mockReset();
     mocks.syncInvoice.mockResolvedValue(data());
+    mocks.payOnline.current = false;
+    mocks.payments.current = [];
   });
 
-  async function render() {
+  async function render(payment?: string, kind?: string) {
     const { default: InvoicePage } = await import("@/app/invoice/[caseId]/page");
-    return renderToStaticMarkup((await InvoicePage({ params })) as ReactElement);
+    const searchParams = Promise.resolve({ ...(payment ? { payment } : {}), ...(kind ? { kind } : {}) });
+    return renderToStaticMarkup((await InvoicePage({ params, searchParams })) as ReactElement);
   }
 
   it("shows the firm its own case's invoice, and names the PDF after its number", async () => {
@@ -168,5 +196,173 @@ describe("invoice page", () => {
     expect(html).toContain("Void");
     expect(html).toContain("nothing is owed");
     expect(html).not.toContain("checks payable");
+  });
+
+  describe("the 30/70 schedule", () => {
+    it("shows the deposit, balance and what's left on a deposit-plan invoice", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit" }));
+      const html = await render();
+      expect(html).toContain("Payment schedule");
+      expect(html).toContain("30% deposit");
+      expect(html).toContain("Due now");
+      expect(html).toContain("$510.00");
+      expect(html).toContain("70% balance");
+      expect(html).toContain("Due Thu, Oct 29, 11:59 PM CT");
+      expect(html).toContain("$1,190.00");
+      expect(html).toContain("Received so far");
+      expect(html).toContain("Remaining balance");
+    });
+
+    it("asks for the deposit once approved, before the focus group has a day", async () => {
+      mocks.syncInvoice.mockResolvedValue(
+        data({ paymentPlan: "deposit", booking: { slot: null }, approved: true })
+      );
+      const html = await render();
+      expect(html).toContain("Deposit due now");
+      expect(html).toContain("30% deposit");
+      expect(html).toContain("Due now");
+      expect(html).not.toContain("Due when approved");
+    });
+
+    it("leaves the deposit off an unapproved case's invoice", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit", approved: false }));
+      const html = await render();
+      expect(html).not.toContain("Deposit due now");
+      expect(html).toContain("Due when approved");
+      expect(html).toContain("Once approved, 30% ($510.00) is due");
+    });
+
+    it("shows the remaining balance once a deposit is received", async () => {
+      mocks.syncInvoice.mockResolvedValue(
+        data({
+          paymentPlan: "deposit",
+          payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit", livemode: false }],
+        })
+      );
+      const html = await render();
+      expect(html).toContain("30% deposit");
+      expect(html).toContain("Received");
+      expect(html).toContain("Remaining balance");
+      expect(html).toContain("$1,190.00");
+      expect(html).toContain("Balance due");
+    });
+
+    it("shows the deposit a check paid, recorded on the booking", async () => {
+      mocks.syncInvoice.mockResolvedValue(
+        data({ paymentPlan: "deposit", booking: { deposit_paid_at: ct("2026-10-21", "16:00") } })
+      );
+      const html = await render();
+      expect(html).toContain("Received");
+      expect(html).toContain("Remaining balance");
+      expect(html).toContain("$1,190.00");
+    });
+  });
+
+  describe("the pay-in-full plan", () => {
+    it("is due once approved, with no 30/70 schedule", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full", booking: { slot: null } }));
+      const html = await render();
+      expect(html).toContain("Payment due now");
+      expect(html).not.toContain("Payment schedule");
+      expect(html).not.toContain("30% deposit");
+    });
+
+    it("says nothing is due yet until approved", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full", approved: false, booking: { slot: null } }));
+      const html = await render();
+      expect(html).not.toContain("Payment due now");
+      expect(html).toContain("Amount due");
+    });
+  });
+
+  describe("paying online", () => {
+    beforeEach(() => {
+      mocks.payOnline.current = true;
+    });
+
+    it("offers the firm, and only the firm, to pay an owed invoice, at the top and under the invoice", async () => {
+      expect((await render()).match(/\[pay: \$1,700\.00\]/g)).toHaveLength(2);
+      mocks.role.current = "admin";
+      expect(await render()).not.toContain("[pay:");
+    });
+
+    it("offers the deposit and the pay-in-full option on a 30/70 invoice", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit" }));
+      const html = await render();
+      expect((html.match(/\[pay: \$510\.00\]/g) ?? []).length).toBe(2);
+      expect((html.match(/\[pay: \$1,700\.00\]/g) ?? []).length).toBe(2);
+    });
+
+    it("offers just the deposit once approved, even before the focus group has a day", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit", booking: { slot: null }, approved: true }));
+      const html = await render();
+      expect((html.match(/\[pay: \$510\.00\]/g) ?? []).length).toBe(2);
+      expect((html.match(/\[pay: \$1,700\.00\]/g) ?? []).length).toBe(2);
+    });
+
+    it("offers just the balance once the deposit is in", async () => {
+      mocks.syncInvoice.mockResolvedValue(
+        data({
+          paymentPlan: "deposit",
+          payments: [{ amount_cents: 51000, status: "succeeded", payment_type: "deposit", livemode: false }],
+        })
+      );
+      mocks.payments.current = [{ status: "succeeded", amount_cents: 51000, payment_type: "deposit", livemode: false }];
+      const html = await render();
+      expect((html.match(/\[pay: \$1,190\.00\]/g) ?? []).length).toBe(2);
+      expect(html).not.toContain("[pay: $510.00]");
+      expect(html).not.toContain("[pay: $1,700.00]");
+    });
+
+    it("offers the whole invoice on the pay-in-full plan once approved", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full", booking: { slot: null } }));
+      expect((await render()).match(/\[pay: \$1,700\.00\]/g)).toHaveLength(2);
+    });
+
+    it("offers no online payment before approval", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "deposit", approved: false }));
+      expect(await render()).not.toContain("[pay:");
+      mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full", approved: false }));
+      expect(await render()).not.toContain("[pay:");
+    });
+
+    it("doesn't offer it until Stripe is set up", async () => {
+      mocks.payOnline.current = false;
+      expect(await render()).not.toContain("[pay:");
+    });
+
+    it("doesn't offer it once paid or void", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
+      expect(await render()).not.toContain("[pay:");
+      mocks.syncInvoice.mockResolvedValue(data({ voidedAt: heldSince }));
+      expect(await render()).not.toContain("[pay:");
+    });
+
+    it("says a bank payment is on its way instead of offering another", async () => {
+      mocks.payments.current = [{ status: "processing", livemode: false }];
+      const html = await render();
+      expect(html).not.toContain("[pay:");
+      expect(html).toContain("bank payment for this invoice is on its way");
+    });
+
+    it("says what happened when Stripe sends the firm back", async () => {
+      expect(await render("cancelled")).toContain("Nothing was charged");
+      expect(await render("done")).toContain("recording your payment");
+      mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
+      expect(await render("done")).toContain("your payment was received");
+    });
+
+    it("says what a paid invoice was paid with, even with online payment off", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
+      mocks.payments.current = [{ status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242", livemode: false }];
+      expect(await render()).toContain("Visa ending in 4242");
+      mocks.payOnline.current = false;
+      expect(await render()).toContain("Visa ending in 4242");
+    });
+
+    it("says nothing about a method on a paid invoice marked paid by hand", async () => {
+      mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
+      expect(await render()).not.toContain("ending in");
+    });
   });
 });

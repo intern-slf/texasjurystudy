@@ -17,6 +17,7 @@ import { isInvoiceable } from "@/lib/invoice";
 import { getBookingsForCases } from "@/lib/slotBookingData";
 import { caseSessionTime, type CaseSessionRow } from "@/lib/case/caseSessionTime";
 import { formatCentralDate, formatCentralDateTime, formatSessionDate } from "@/lib/timezone";
+import { presenterDiscountFor } from "@/lib/presenterDiscountServer";
 
 // The Central date. Formatted on the server with no zone, which is UTC, a
 // deadline at 11:59 PM CT and anything else late in the day showed a day late.
@@ -77,6 +78,7 @@ interface CaseInfo {
   case_documents: CaseDocument[];
   case_drive_links: DriveLinkRow[];
   session_cases?: CaseSessionRow[] | null;
+  firm_presents?: boolean | null;
 }
 
 /* =========================
@@ -122,6 +124,7 @@ export default async function AdminCaseDetailPage({
       case_type,
       focus_group_type,
       delivery_mode,
+      firm_presents,
       documentation_type,
       county,
       participants_from_county,
@@ -289,6 +292,10 @@ export default async function AdminCaseDetailPage({
                 baseRatePerHourCents(caseInfo.delivery_mode),
               )}/hr`,
             },
+            {
+              label: "Who presents",
+              value: caseInfo.firm_presents ? "The firm's attorney" : "Our team",
+            },
             { label: "Documentation", value: caseInfo.documentation_type },
             { label: "County", value: caseInfo.county },
             {
@@ -449,6 +456,7 @@ export default async function AdminCaseDetailPage({
           hoursRequested={caseInfo.hours_requested}
           deliveryMode={caseInfo.delivery_mode}
           discountPercent={discountState?.discount?.percentOff ?? null}
+          presenterDiscountPercent={presenterDiscountFor(caseInfo)}
         >
           <CaseDiscountControl
             caseId={caseInfo.id}

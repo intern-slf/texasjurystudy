@@ -1,5 +1,6 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { bookingState, firmLabel, paymentDueAt, slotFitsHours, slotMinutes } from "@/lib/slotBooking";
+import { depositMarkerCounts } from "@/lib/invoicePayment";
 import type { BookingView, SlotBookingRow } from "@/lib/slotBooking";
 import { billableHours } from "@/lib/receipt-pricing";
 import { paidMinutes } from "@/lib/case/paidTime";
@@ -20,6 +21,8 @@ export type BookedCase = {
   deleted_at: string | null;
   hours_requested: number | null;
   delivery_mode: string | null;
+  /** 30% at approval and the rest on the focus-group day, or one payment. */
+  payment_plan?: string | null;
   /** The firm the case belongs to: requestee_id when set, else the creator. */
   owner_id: string;
 };
@@ -31,8 +34,9 @@ export type BookingDetail = SlotBookingRow & {
 
 type CaseRow = Omit<BookedCase, "owner_id"> & { user_id: string; requestee_id: string | null };
 
-const CASE_COLUMNS = "id, title, admin_status, status, deleted_at, hours_requested, delivery_mode, user_id, requestee_id";
-const BOOKING_COLUMNS = "case_id, slot_id, booked_by, held_since, paid_at";
+const CASE_COLUMNS = "id, title, admin_status, status, deleted_at, hours_requested, delivery_mode, payment_plan, user_id, requestee_id";
+const BOOKING_COLUMNS =
+  "case_id, slot_id, booked_by, held_since, paid_at, deposit_paid_at, deposit_paid_by, deposit_livemode";
 
 async function withCasesAndFirms(rows: SlotBookingRow[]): Promise<BookingDetail[]> {
   if (!rows.length) return [];
@@ -54,6 +58,7 @@ async function withCasesAndFirms(rows: SlotBookingRow[]): Promise<BookingDetail[
         deleted_at: c.deleted_at,
         hours_requested: c.hours_requested,
         delivery_mode: c.delivery_mode,
+        payment_plan: c.payment_plan,
         owner_id: c.requestee_id || c.user_id,
       },
     ])
@@ -188,9 +193,15 @@ export function toBookingView(detail: BookingDetail, slot: TimeSlot, nowMs: numb
     firm: firmLabel(detail.firm.name, detail.firm.email),
     state: state === "open" ? "unpaid" : state,
     paidAt: detail.paid_at,
-    dueAt: detail.held_since ? paymentDueAt(detail.held_since).toISOString() : null,
+    dueAt: paymentDueAt({ slot })!.toISOString(),
     warnings,
     approved: detail.case.admin_status === "approved" || detail.case.admin_status === "submitted",
+    paymentPlan:
+      detail.case.payment_plan === "deposit" || detail.case.payment_plan === "full"
+        ? detail.case.payment_plan
+        : "scheduled",
+    depositPaid: depositMarkerCounts(detail),
+    depositPaidBy: detail.deposit_paid_by ?? null,
   };
 }
 

@@ -3,9 +3,15 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { cancelBooking, markBookingPaid, markBookingUnpaid, moveBooking } from "@/lib/actions/adminSlotBooking";
+import {
+  cancelBooking,
+  markBookingPaid,
+  markBookingUnpaid,
+  moveBooking,
+} from "@/lib/actions/adminSlotBooking";
 import { describeSlot, type TimeSlot } from "@/lib/requesteeTimeSlots";
 import { slotMinutes, type BookingView } from "@/lib/slotBooking";
+import DepositAdminControls from "@/components/DepositAdminControls";
 
 type Props = {
   booking: BookingView;
@@ -74,6 +80,17 @@ export default function BookingAdminControls({ booking, openSlots, openSlotsUnav
           >
             Mark paid
           </Button>
+        )}
+
+        {booking.paymentPlan === "deposit" && (
+          <DepositAdminControls
+            caseId={booking.caseId}
+            depositPlan={booking.paymentPlan === "deposit"}
+            depositPaid={!!booking.depositPaid}
+            depositPaidBy={booking.depositPaidBy ?? null}
+            paid={booking.state === "paid"}
+            showMarkPaid={false}
+          />
         )}
 
         {!confirmingRelease ? (

@@ -45,6 +45,10 @@ vi.mock("@/lib/slotBookingEmails", () => ({
 // What issues or updates the case's invoice; tested in invoice.test.ts.
 const syncInvoiceQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
 vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly }));
+// Expires payment pages left open; tested in invoice-payment.test.ts.
+const closeOpenPayments = vi.hoisted(() => vi.fn<(caseId: string) => Promise<"clear" | "in_flight">>(async () => "clear"));
+const closeOpenPaymentsQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
+vi.mock("@/lib/invoicePaymentData", () => ({ closeOpenPayments, closeOpenPaymentsQuietly }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 
 const ADMIN = "0a000000-0000-4000-8000-000000000001";
@@ -139,6 +143,8 @@ describe("only an admin can use them", () => {
   const calls: Array<[string, (a: Actions) => Promise<unknown>]> = [
     ["markBookingPaid", (a) => a.markBookingPaid(CASE)],
     ["markBookingUnpaid", (a) => a.markBookingUnpaid(CASE)],
+    ["markDepositPaid", (a) => a.markDepositPaid(CASE)],
+    ["markDepositUnpaid", (a) => a.markDepositUnpaid(CASE)],
     ["cancelBooking", (a) => a.cancelBooking(CASE, SLOT_A, "other")],
     ["moveBooking", (a) => a.moveBooking(CASE, SLOT_A, SLOT_B)],
     ["assignSlot", (a) => a.assignSlot(REJECTED_CASE, SLOT_B)],
@@ -164,7 +170,69 @@ describe("payment", () => {
     expect(bookingOf(CASE)).toMatchObject({ paid_at: NOW, paid_by: ADMIN });
     // Brought up to date before payment freezes it.
     expect(syncInvoiceQuietly).toHaveBeenCalledWith(CASE);
+    // A payment page the firm left open can't be paid as well.
+    expect(closeOpenPaymentsQuietly).toHaveBeenCalledWith(CASE);
     await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
+  });
+
+  it("marks an approved case with no booking paid, on a slot-less row", async () => {
+    seed(null);
+    db.rows("cases").find((c) => c.id === CASE)!.admin_status = "approved";
+    await expect(actions.markBookingPaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ paid_at: NOW, paid_by: ADMIN });
+    expect(bookingOf(CASE)!.slot_id ?? null).toBeNull();
+    // A payment page the firm left open can't be paid as well.
+    expect(closeOpenPayments).toHaveBeenCalledWith(CASE);
+    // Only once: the second call finds the paid row.
+    await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
+    // A slot booked afterwards keeps the payment.
+    await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ slot_id: SLOT_B, paid_at: NOW, paid_by: ADMIN });
+  });
+
+  it("marks an in-person case with no booking paid", async () => {
+    seed(null);
+    const offline = db.rows("cases").find((c) => c.id === OFFLINE_CASE)!;
+    offline.admin_status = "approved";
+    offline.payment_plan = "deposit";
+    await expect(actions.markBookingPaid(OFFLINE_CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(OFFLINE_CASE)).toMatchObject({ paid_at: NOW, paid_by: ADMIN });
+    expect(bookingOf(OFFLINE_CASE)!.slot_id ?? null).toBeNull();
+    expect(bookingOf(OFFLINE_CASE)!.deposit_paid_at ?? null).toBeNull();
+  });
+
+  it("won't mark a case with no booking paid while an online payment is on its way", async () => {
+    seed(null);
+    db.rows("cases").find((c) => c.id === CASE)!.admin_status = "approved";
+    closeOpenPayments.mockResolvedValueOnce("in_flight");
+    await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("already on its way"),
+    });
+    expect(bookingOf(CASE)).toBeUndefined();
+    expect(db.writes.filter((w) => w.op === "insert")).toEqual([]);
+  });
+
+  it("won't mark a case with no booking paid unless it's approved and current", async () => {
+    for (const extra of [
+      {},
+      { admin_status: "approved", status: "archived" },
+      { admin_status: "approved", deleted_at: NOW },
+      { admin_status: "rejected" },
+    ]) {
+      seed(null);
+      Object.assign(db.rows("cases").find((c) => c.id === CASE)!, extra);
+      await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
+      expect(bookingOf(CASE)).toBeUndefined();
+    }
+    expect(db.writes.filter((w) => w.op === "insert")).toEqual([]);
+  });
+
+  it("leaves an existing paid booking alone and adds no slot-less row", async () => {
+    seed({ held_since: HELD_RECENTLY, paid_at: NOW, paid_by: ADMIN });
+    await expect(actions.markBookingPaid(CASE)).resolves.toMatchObject({ ok: false });
+    expect(db.rows("requestee_slot_bookings").filter((b) => b.case_id === CASE)).toHaveLength(1);
+    expect(db.writes.filter((w) => w.op === "insert")).toEqual([]);
   });
 
   it("marks it unpaid again", async () => {
@@ -172,12 +240,87 @@ describe("payment", () => {
     await expect(actions.markBookingUnpaid(CASE)).resolves.toEqual({ ok: true });
     expect(bookingOf(CASE)).toMatchObject({ paid_at: null, paid_by: null });
   });
+
+  it("records a deposit paid by check on the booking", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    await expect(actions.markDepositPaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW, deposit_paid_by: ADMIN, paid_at: null });
+    // The payment pages the firm left open can't be paid as well.
+    expect(closeOpenPayments).toHaveBeenCalledWith(CASE);
+    // Only once: the second call finds nothing left to mark.
+    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({ ok: false });
+  });
+
+  it("refuses a check deposit while an online payment is on its way", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    closeOpenPayments.mockResolvedValueOnce("in_flight");
+    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining("already on its way"),
+    });
+    expect(db.writes).toEqual([]);
+  });
+
+  it("records nothing when the open payments can't be checked", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    closeOpenPayments.mockRejectedValueOnce(new Error("stripe down"));
+    await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({
+      ok: false,
+      error: "Couldn't check for online payments. Try again.",
+    });
+    expect(db.writes).toEqual([]);
+  });
+
+  it("undoes a check deposit recorded by mistake", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed({ held_since: HELD_RECENTLY, deposit_paid_at: NOW, deposit_paid_by: ADMIN });
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: null, deposit_paid_by: null });
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toMatchObject({ ok: false });
+  });
+
+  it("won't record a deposit for a pay-in-full or legacy case", async () => {
+    for (const plan of ["full", "scheduled"]) {
+      db.rows("cases").find((c) => c.id === CASE)!.payment_plan = plan;
+      await expect(actions.markDepositPaid(CASE)).resolves.toMatchObject({ ok: false });
+    }
+    expect(db.writes).toEqual([]);
+  });
+
+  it("records a deposit before the case has a booking, on a row of its own", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed(null);
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    await expect(actions.markDepositPaid(CASE)).resolves.toEqual({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW, deposit_paid_by: ADMIN });
+    expect(bookingOf(CASE)!.slot_id ?? null).toBeNull();
+    expect(bookingOf(CASE)!.paid_at ?? null).toBeNull();
+    // A booking made afterwards keeps the deposit.
+    await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+    expect(bookingOf(CASE)).toMatchObject({ slot_id: SLOT_B, deposit_paid_at: NOW, deposit_paid_by: ADMIN });
+  });
+
+  it("won't undo a deposit once the case is fully paid", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed({ held_since: HELD_RECENTLY, paid_at: NOW, deposit_paid_at: NOW, deposit_paid_by: ADMIN });
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toMatchObject({ ok: false });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW });
+  });
+
+  it("doesn't clear a deposit that came online, which has no staff member who recorded it", async () => {
+    db.rows("cases").find((c) => c.id === CASE)!.payment_plan = "deposit";
+    seed({ held_since: HELD_RECENTLY, deposit_paid_at: NOW, deposit_paid_by: null });
+    await expect(actions.markDepositUnpaid(CASE)).resolves.toMatchObject({ ok: false });
+    expect(bookingOf(CASE)).toMatchObject({ deposit_paid_at: NOW, deposit_paid_by: null });
+  });
 });
 
 describe("releasing a hold", () => {
-  it("won't release for non-payment before the deadline", async () => {
+  it("won't release for non-payment before the deadline: the end of the slot's day", async () => {
+    seed({ held_since: HELD_OVERDUE });
     const result = await actions.cancelBooking(CASE, SLOT_A, "unpaid");
-    expect(result).toEqual({ ok: false, error: "Payment isn't due until Wed, Oct 21, 9:00 AM CT." });
+    expect(result).toEqual({ ok: false, error: "Payment isn't due until Tue, Oct 27, 11:59 PM CT." });
     expect(db.writes).toEqual([]);
   });
 
@@ -188,6 +331,8 @@ describe("releasing a hold", () => {
   });
 
   it("releases an overdue hold, stops the clock, and tells the firm it can pick again", async () => {
+    // The day after SLOT_A's day.
+    vi.setSystemTime(new Date("2026-10-28T15:00:00.000Z"));
     seed({ held_since: HELD_OVERDUE });
     await expect(actions.cancelBooking(CASE, SLOT_A, "unpaid")).resolves.toEqual({ ok: true, warning: undefined });
     expect(bookingOf(CASE)).toMatchObject({ slot_id: null, held_since: null });
@@ -286,5 +431,33 @@ describe("booking a slot for a firm", () => {
     for (const c of db.rows("cases")) if (c.id === CASE || c.id === OTHER_CASE) c.hours_requested = 1;
     expect(await actions.assignSlot(CASE, SLOT_C)).toMatchObject({ ok: true });
     expect(bookingOf(CASE)).toMatchObject({ slot_id: SLOT_C });
+  });
+
+  it("tells the team a pay-in-full invoice is due now once the case is approved", async () => {
+    seed(null);
+    Object.assign(db.rows("cases").find((c) => c.id === CASE)!, {
+      payment_plan: "full",
+      admin_status: "approved",
+    });
+    await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+    expect(mail.team).toHaveBeenCalledWith(
+      expect.objectContaining({ rows: expect.arrayContaining([["Payment", "Due now"]]) })
+    );
+    expect(mail.held).toHaveBeenCalledWith(expect.objectContaining({ paymentPlan: "full", approved: true }));
+  });
+
+  it("keeps the session-day payment row for deposit and legacy plans", async () => {
+    for (const [plan, admin_status] of [
+      ["deposit", "approved"],
+      ["full", "all"],
+      ["scheduled", "approved"],
+    ] as const) {
+      seed(null);
+      Object.assign(db.rows("cases").find((c) => c.id === CASE)!, { payment_plan: plan, admin_status });
+      await expect(actions.assignSlot(CASE, SLOT_B)).resolves.toMatchObject({ ok: true });
+      expect(mail.team).toHaveBeenLastCalledWith(
+        expect.objectContaining({ rows: expect.arrayContaining([["Payment", "Due Wed, Oct 28, 11:59 PM CT"]]) })
+      );
+    }
   });
 });

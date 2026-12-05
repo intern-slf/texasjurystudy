@@ -1,5 +1,5 @@
 import { calculateReceiptPrice, formatCents } from "@/lib/receipt-pricing";
-import { bookingState, firmLabel, formatDeadline, paymentDueAt, type SlotBookingRow } from "@/lib/slotBooking";
+import { firmLabel, formatDeadline, paymentDueAt, type SlotBookingRow } from "@/lib/slotBooking";
 import { LEGAL_ENTITY, MAILING_ADDRESS, SUPPORT_EMAIL } from "@/lib/legal-constants";
 import {
   SLOT_TIME_ZONE_LABEL,
@@ -13,6 +13,13 @@ import { OFFLINE_VENUE } from "@/lib/constants/offline-catchment";
 import type { CaseSessionTime } from "@/lib/case/caseSessionTime";
 import type { CaseFilters } from "@/lib/filter-utils";
 import { discountLabel } from "@/lib/promoCode";
+import { presenterDiscountLabel } from "@/lib/presenterDiscount";
+import {
+  summarizePayments,
+  type PaymentLedgerRow,
+  type PaymentPlan,
+} from "@/lib/paymentSchedule";
+import { depositMarkerCounts, sameModeRows } from "@/lib/invoicePayment";
 
 /**
  * The invoice a law firm gets for a case (app/invoice/[caseId]), kept in
@@ -28,6 +35,11 @@ import { discountLabel } from "@/lib/promoCode";
  * follows the case while unpaid, so it keeps matching the receipt, and is
  * frozen once paid. If the case is rejected or archived before payment it is
  * voided. Its number and issue date never change.
+ *
+ * Payment is only asked for once the case is scheduled (a held slot or a
+ * session), and is due by the end of that day (paymentDueAt). On the 30/70
+ * plan the deposit is due as soon as the case is approved; the balance keeps
+ * that focus-group-day deadline.
  */
 
 export type InvoiceCase = {
@@ -39,6 +51,10 @@ export type InvoiceCase = {
   admin_status: string | null;
   deleted_at: string | null;
   approved_at: string | null;
+  /** Missing on old test fixtures and rows before 20261203: the old one-payment flow. */
+  payment_plan?: PaymentPlan;
+  /** The firm's own attorney presents the case; the discount it earns, when switched on. */
+  firm_presents?: boolean | null;
 };
 
 export type InvoiceLine = {
@@ -71,23 +87,43 @@ export type InvoiceRecord = InvoiceContent & {
   voided_at: string | null;
 };
 
-/** past (held, unpaid, its time has come) reads as overdue on an invoice. */
 export type InvoiceStatus = "paid" | "unpaid" | "overdue" | "void";
 
 export type InvoiceView = {
   number: string;
   caseTitle: string;
   issuedAt: string;
-  /** When payment is (or was) due, while unpaid. Null when no payment clock is running. */
+  /** When payment is (or was) due, while unpaid. Null until the case is scheduled: nothing is asked for yet. */
   dueAt: string | null;
   paidAt: string | null;
   status: InvoiceStatus;
   billedTo: { name: string; email: string | null };
   lines: InvoiceLine[];
   totalCents: number;
+  /** The case is approved, so a deposit/full payment is due. */
+  approved: boolean;
+  /** Which payment schedule the firm chose for this case. */
+  paymentPlan: PaymentPlan;
+  /** 30% of the invoice, due once the case is approved. */
+  depositCents: number;
+  /** The 70% balance, due on the day of the focus group. */
+  balanceCents: number;
+  /** Money received so far (succeeded online payments and a check deposit). */
+  paidCents: number;
+  /** The deposit has been received, online or by check. */
+  depositPaid: boolean;
+  /** What's left to pay on the invoice. */
+  remainingCents: number;
+  /** A bank payment clearing, or a payment held for review. */
+  underway: "processing" | "review" | null;
 };
 
-type Booking = Pick<SlotBookingRow, "held_since" | "paid_at">;
+type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
+  /** A deposit paid by check, recorded by an admin. */
+  deposit_paid_at?: string | null;
+  /** Null for a check deposit; the Stripe mode for an online one. */
+  deposit_livemode?: boolean | null;
+};
 
 const DATE_WITH_YEAR: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
 
@@ -99,28 +135,97 @@ export const INVOICE_STATUS_LABEL: Record<InvoiceStatus, string> = {
 };
 
 /** What the total is called, by where payment stands. Shared by the page and the PDF. */
-export function invoiceTotalLabel(status: InvoiceStatus): string {
-  return status === "paid" ? "Total paid" : status === "void" ? "Total (void)" : "Amount due";
+export function invoiceTotalLabel(
+  invoice: Pick<InvoiceView, "status"> & Partial<Pick<InvoiceView, "depositPaid" | "paidCents">>
+): string {
+  if (invoice.status === "paid") return "Total paid";
+  if (invoice.status === "void") return "Total (void)";
+  if (invoice.depositPaid || (invoice.paidCents ?? 0) > 0) return "Invoice total";
+  return "Amount due";
+}
+
+/**
+ * The amount the invoice asks for now: the deposit on the 30/70 plan before it
+ * has arrived, the remaining balance after a payment, or the whole invoice.
+ * Shared by the page, the email and the PDF so they all ask for the same money.
+ */
+export function invoiceAmountDueNow(
+  invoice: Pick<
+    InvoiceView,
+    "status" | "approved" | "paymentPlan" | "totalCents" | "depositCents" | "depositPaid" | "paidCents" | "remainingCents"
+  >
+): number {
+  if (invoice.status === "paid" || invoice.status === "void") return invoice.totalCents;
+  if (invoice.paymentPlan === "deposit") {
+    if (invoice.depositPaid || invoice.paidCents > 0) return invoice.remainingCents;
+    if (invoice.approved) return invoice.depositCents;
+  }
+  return invoice.totalCents;
 }
 
 /** The line at the foot of the invoice: where payment stands, and who to ask. Shared by the page and the PDF. */
-export function invoiceFooterNote(invoice: Pick<InvoiceView, "status" | "dueAt">): string {
+export function invoiceFooterNote(
+  invoice: Pick<
+    InvoiceView,
+    "status" | "dueAt" | "approved" | "paymentPlan" | "depositCents" | "balanceCents" | "depositPaid" | "remainingCents"
+  >
+): string {
   if (invoice.status === "paid") return "This invoice has been paid in full — thank you.";
   if (invoice.status === "void") return `This invoice has been voided — nothing is owed. Questions? Email ${SUPPORT_EMAIL}.`;
+  if (invoice.paymentPlan === "deposit") {
+    const deposit = formatCents(invoice.depositCents);
+    const balance = formatCents(invoice.balanceCents);
+    const remaining = formatCents(invoice.remainingCents);
+    if (invoice.depositPaid) {
+      return invoice.dueAt
+        ? `Deposit received. The remaining ${remaining} is due by ${formatDeadline(invoice.dueAt)}. Questions? Email ${SUPPORT_EMAIL}.`
+        : `Deposit received. The remaining ${remaining} is due on the day of your focus group. Questions? Email ${SUPPORT_EMAIL}.`;
+    }
+    if (!invoice.approved) {
+      return `Once approved, 30% (${deposit}) is due; the remaining ${balance} is due on the day of your focus group. Questions? Email ${SUPPORT_EMAIL}.`;
+    }
+    return `Your 30% deposit (${deposit}) is due now; the remaining ${balance} is due on the day of your focus group. Questions? Email ${SUPPORT_EMAIL}.`;
+  }
+  if (invoice.paymentPlan === "full") {
+    return invoice.approved
+      ? `Your invoice is ready to pay now. Questions? Email ${SUPPORT_EMAIL}.`
+      : `Once your case is approved, your invoice is due. Questions? Email ${SUPPORT_EMAIL}.`;
+  }
   if (invoice.status === "overdue" && invoice.dueAt) {
     return `Payment was due ${formatDeadline(invoice.dueAt)}. Questions? Email ${SUPPORT_EMAIL}.`;
   }
   if (invoice.dueAt) return `Payment is due by ${formatDeadline(invoice.dueAt)}. Questions? Email ${SUPPORT_EMAIL}.`;
+  if (invoice.status === "unpaid") {
+    return `Payment will be due on the day of your focus group, once it's scheduled. Questions? Email ${SUPPORT_EMAIL}.`;
+  }
   return `Questions about this invoice? Email ${SUPPORT_EMAIL}.`;
 }
 
 /**
  * Who a check is made out to and where to mail it, the street and the city a
- * line each, while payment is owed. Null once paid or void, or with no
- * MAILING_ADDRESS. Shared by the page, the PDF and the email.
+ * line each, while payment is asked for. Null once paid or void, before payment
+ * is due, or with no MAILING_ADDRESS. Shared by the page, the PDF and the email.
+ *
+ * On the 30/70 plan a check is for the installment due now: the deposit once
+ * the case is approved, then the balance once the focus group has a day.
+ * Existing full-plan invoices keep their old rule: once a due date exists.
  */
-export function invoiceCheckPayable(status: InvoiceStatus): { payee: string; addressLines: string[] } | null {
-  if (status === "paid" || status === "void" || !MAILING_ADDRESS) return null;
+export function invoiceCheckPayable(
+  invoice: Pick<InvoiceView, "status" | "dueAt"> &
+    Partial<Pick<InvoiceView, "approved" | "paymentPlan" | "depositPaid">>
+): { payee: string; addressLines: string[] } | null {
+  if (invoice.status === "paid" || invoice.status === "void" || !MAILING_ADDRESS) return null;
+  if (invoice.paymentPlan === "deposit") {
+    if (!invoice.approved) return null;
+    // A check is for the installment due now: the deposit once approved, then
+    // the balance once the focus group has its day.
+    if (invoice.depositPaid && !invoice.dueAt) return null;
+  } else if (invoice.paymentPlan === "full") {
+    if (!invoice.approved) return null;
+  } else if (!invoice.dueAt) {
+    // The old one-payment flow: a check was only asked for once scheduled.
+    return null;
+  }
   // "402 Simonton St, Conroe, TX 77301" splits at its first comma.
   const comma = MAILING_ADDRESS.indexOf(", ");
   const addressLines = comma < 0 ? [MAILING_ADDRESS] : [MAILING_ADDRESS.slice(0, comma), MAILING_ADDRESS.slice(comma + 2)];
@@ -150,6 +255,7 @@ export function invoiceContent({
   sessionTime,
   firm,
   discountPercent = null,
+  presenterDiscountPercent = null,
 }: {
   theCase: InvoiceCase;
   slot: Pick<TimeSlot, "starts_at" | "ends_at"> | null;
@@ -157,12 +263,15 @@ export function invoiceContent({
   firm: { name: string | null; email: string | null };
   /** The case's promo discount (public.case_discounts), or null for none. */
   discountPercent?: number | null;
+  /** The presenter discount (lib/presenterDiscountServer.ts), or null for none. */
+  presenterDiscountPercent?: number | null;
 }): InvoiceContent {
   const breakdown = calculateReceiptPrice(
     theCase.filters,
     theCase.hours_requested,
     theCase.delivery_mode,
-    discountPercent
+    discountPercent,
+    presenterDiscountPercent
   );
   const offline = breakdown.deliveryMode === "offline";
 
@@ -191,6 +300,14 @@ export function invoiceContent({
       amountCents: item.costCents,
     })),
   ];
+  if (breakdown.presenterDiscountPercent) {
+    lines.push({
+      description: presenterDiscountLabel(),
+      details: [],
+      quantity: null,
+      amountCents: -breakdown.presenterDiscountCents,
+    });
+  }
   if (breakdown.discountPercent) {
     lines.push({
       description: discountLabel(breakdown.discountPercent),
@@ -238,8 +355,10 @@ export function sameContent(a: InvoiceContent, b: InvoiceContent): boolean {
 /**
  * What to do with a case's invoice now:
  *   issue      none yet, and the case is billed
- *   revise     unpaid, and the case has changed (or it was voided and the case is back)
- *   void       unpaid, and the case was rejected or archived
+ *   revise     unpaid, and the case has changed (or it was voided and the case is
+ *               back, even after a deposit: payment freezes an invoice only while
+ *               it stands)
+ *   void       the case was rejected or archived, and the invoice is not fully paid
  *   none       nothing: no invoice is due yet, it's paid, or it already matches
  */
 export function planInvoice({
@@ -247,16 +366,23 @@ export function planInvoice({
   content,
   theCase,
   booking,
+  paymentMade = false,
 }: {
   record: Pick<InvoiceRecord, keyof InvoiceContent | "voided_at"> | null;
   content: InvoiceContent;
   theCase: Pick<InvoiceCase, "admin_status" | "deleted_at">;
   booking: Booking | null;
+  /** A succeeded payment or a check deposit: revisions would break it. */
+  paymentMade?: boolean;
 }): "issue" | "revise" | "void" | "none" {
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
   if (booking?.paid_at) return "none";
+  if (isCancelled(theCase)) return record.voided_at ? "none" : "void";
+  // A voided invoice is revived once the case is billable again, even after a
+  // deposit: the deposit was taken on a case that then went away, so the
+  // restored invoice has to be re-issued before the balance can be collected.
   if (record.voided_at) return isInvoiceable(theCase, booking) ? "revise" : "none";
-  if (isCancelled(theCase)) return "void";
+  if (paymentMade) return "none";
   return sameContent(record, content) ? "none" : "revise";
 }
 
@@ -265,20 +391,32 @@ export function invoiceView({
   record,
   booking,
   slot,
+  sessionTime,
   nowMs,
+  paymentPlan = "scheduled",
+  approved = true,
+  payments = [],
 }: {
   record: InvoiceRecord;
   booking: Booking | null;
   slot: Pick<TimeSlot, "starts_at"> | null;
+  sessionTime: Pick<CaseSessionTime, "sessionDate"> | null;
   nowMs: number;
+  paymentPlan?: PaymentPlan;
+  approved?: boolean;
+  payments?: (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> & {
+    livemode: boolean;
+  })[];
 }): InvoiceView {
   const paidAt = booking?.paid_at ?? null;
-  const due = !paidAt && !record.voided_at && booking?.held_since ? paymentDueAt(booking.held_since) : null;
+  const due = !paidAt && !record.voided_at ? paymentDueAt({ slot, sessionDate: sessionTime?.sessionDate }) : null;
+  // Only rows from this deployment's Stripe mode count: a sandbox payment
+  // never pays a live invoice, nor a live one a sandbox's.
+  const summary = summarizePayments(record.total_cents, sameModeRows(payments), depositMarkerCounts(booking));
 
   let status: InvoiceStatus;
   if (paidAt) status = "paid";
   else if (record.voided_at) status = "void";
-  else if (booking && slot) status = bookingState(slot, booking, nowMs) === "unpaid" ? "unpaid" : "overdue";
   else status = due && nowMs >= due.getTime() ? "overdue" : "unpaid";
 
   return {
@@ -291,5 +429,13 @@ export function invoiceView({
     billedTo: { name: firmLabel(record.billed_to_name, record.billed_to_email), email: record.billed_to_email },
     lines: record.lines,
     totalCents: record.total_cents,
+    approved,
+    paymentPlan,
+    depositCents: summary.depositCents,
+    balanceCents: summary.balanceCents,
+    paidCents: summary.paidCents,
+    depositPaid: summary.depositPaid,
+    remainingCents: summary.remainingCents,
+    underway: summary.underway,
   };
 }
