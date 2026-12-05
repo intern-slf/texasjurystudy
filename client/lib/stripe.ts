@@ -22,6 +22,17 @@ export function stripeKeyIsLive(): boolean {
   return /^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY?.trim() ?? "");
 }
 
+/**
+ * Whether this deployment counts live-mode payments. Production always
+ * does, with or without a key (it never takes test payments:
+ * onlinePaymentEnabled refuses a test key there), so a test payment made
+ * on a preview sharing the database never counts on the live site.
+ * Elsewhere it follows the key.
+ */
+export function deploymentIsLive(): boolean {
+  return process.env.VERCEL_ENV === "production" || stripeKeyIsLive();
+}
+
 export function onlinePaymentEnabled(): boolean {
   if (!process.env.STRIPE_SECRET_KEY?.trim()) return false;
   return process.env.VERCEL_ENV !== "production" || stripeKeyIsLive();

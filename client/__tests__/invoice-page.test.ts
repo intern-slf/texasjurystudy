@@ -106,7 +106,11 @@ vi.mock("@/components/EmailInvoiceButton", () => ({
 vi.mock("@/components/PayInvoiceButton", () => ({
   default: ({ amountLabel }: { amountLabel: string }) => `[pay: ${amountLabel}]`,
 }));
-vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current, stripeKeyIsLive: () => false }));
+vi.mock("@/lib/stripe", () => ({
+  onlinePaymentEnabled: () => mocks.payOnline.current,
+  stripeKeyIsLive: () => false,
+  deploymentIsLive: () => false,
+}));
 vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: async () => mocks.payments.current }));
 
 describe("invoice page", () => {

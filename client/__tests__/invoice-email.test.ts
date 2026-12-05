@@ -87,7 +87,11 @@ vi.mock("@/lib/requireAdmin", () => ({
 }));
 vi.mock("@/lib/invoiceData", () => ({ syncInvoice: mocks.syncInvoice }));
 vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: mocks.payments }));
-vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current, stripeKeyIsLive: () => false }));
+vi.mock("@/lib/stripe", () => ({
+  onlinePaymentEnabled: () => mocks.payOnline.current,
+  stripeKeyIsLive: () => false,
+  deploymentIsLive: () => false,
+}));
 vi.mock("@/lib/mail", async () => ({
   ...(await vi.importActual<typeof import("@/lib/mail")>("@/lib/mail")),
   sendEmail: mocks.sendEmail,

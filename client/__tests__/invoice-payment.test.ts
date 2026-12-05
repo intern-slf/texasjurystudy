@@ -53,6 +53,7 @@ vi.mock("@/lib/invoiceData", () => ({ syncInvoice: mocks.syncInvoice }));
 vi.mock("@/lib/stripe", () => ({
   onlinePaymentEnabled: () => mocks.enabled.current,
   stripeKeyIsLive: () => mocks.live.current,
+  deploymentIsLive: () => mocks.live.current,
   getStripe: () => mocks.stripe,
 }));
 vi.mock("@/lib/mail", () => ({

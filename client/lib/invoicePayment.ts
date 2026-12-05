@@ -7,7 +7,7 @@ import {
   type PaymentKind,
   type PaymentSummary,
 } from "@/lib/paymentSchedule";
-import { stripeKeyIsLive } from "@/lib/stripe";
+import { deploymentIsLive } from "@/lib/stripe";
 
 export type { PaymentKind } from "@/lib/paymentSchedule";
 
@@ -49,11 +49,11 @@ export type InvoicePaymentRow = {
 };
 
 /**
- * The payment rows made in the Stripe mode this deployment runs in. A sandbox
+ * The payment rows made in this deployment's Stripe mode. A sandbox
  * payment never counts as a live one, nor a live one as a sandbox's.
  */
 export function sameModeRows<T extends Pick<InvoicePaymentRow, "livemode">>(rows: T[]): T[] {
-  const livemode = stripeKeyIsLive();
+  const livemode = deploymentIsLive();
   return rows.filter((p) => p.livemode === livemode);
 }
 
@@ -66,7 +66,7 @@ export function sameModeRows<T extends Pick<InvoicePaymentRow, "livemode">>(rows
 export function depositMarkerCounts(
   b: { deposit_paid_at?: string | null; deposit_livemode?: boolean | null } | null | undefined
 ): boolean {
-  return !!b?.deposit_paid_at && (b.deposit_livemode == null || b.deposit_livemode === stripeKeyIsLive());
+  return !!b?.deposit_paid_at && (b.deposit_livemode == null || b.deposit_livemode === deploymentIsLive());
 }
 
 /** What a payment was made with: the three method_ columns. */
