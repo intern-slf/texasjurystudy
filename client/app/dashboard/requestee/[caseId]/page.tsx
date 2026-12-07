@@ -121,6 +121,8 @@ export default async function RequesteeCaseDetailPage({
   // onlinePaymentBlock for the installment that's next. Any read failing only
   // hides the button; the case page itself still renders.
   let canPayOnline = false;
+  // Says what the button pays, like the invoice page's buttons.
+  let payLabel = "Pay invoice";
   if (hasInvoice && onlinePaymentEnabled()) {
     const [invoiceData, payments] = await Promise.all([
       syncInvoice(c.id, Date.now()).catch((err) => {
@@ -143,6 +145,14 @@ export default async function RequesteeCaseDetailPage({
             : "deposit"
           : "full";
       canPayOnline = onlinePaymentBlock(invoice, payments, nextKind) === null;
+      payLabel =
+        nextKind === "deposit"
+          ? "Pay deposit (30%)"
+          : nextKind === "balance"
+            ? "Pay balance"
+            : invoice.paymentPlan === "full"
+              ? "Pay in full"
+              : "Pay invoice";
     }
   }
 
@@ -189,7 +199,7 @@ export default async function RequesteeCaseDetailPage({
                   {canPayOnline && (
                     <Link href={`/invoice/${c.id}`} className={buttonVariants({ size: "sm" })}>
                       <CreditCard className="h-4 w-4" aria-hidden="true" />
-                      Pay invoice
+                      {payLabel}
                     </Link>
                   )}
                   <Link
