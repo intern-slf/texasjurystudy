@@ -240,11 +240,14 @@ describe("invoice page", () => {
         })
       );
       const html = await render();
-      expect(html).toContain("30% deposit");
+      expect(html).toContain("Deposit");
       expect(html).toContain("Received");
       expect(html).toContain("Remaining balance");
       expect(html).toContain("$1,190.00");
       expect(html).toContain("Balance due");
+      // The 30/70 split no longer holds once the price moved after the deposit.
+      expect(html).not.toContain("30% deposit");
+      expect(html).not.toContain("70% balance");
     });
 
     it("shows the deposit a check paid, recorded on the booking", async () => {

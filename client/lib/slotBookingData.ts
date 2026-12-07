@@ -36,7 +36,7 @@ type CaseRow = Omit<BookedCase, "owner_id"> & { user_id: string; requestee_id: s
 
 const CASE_COLUMNS = "id, title, admin_status, status, deleted_at, hours_requested, delivery_mode, payment_plan, user_id, requestee_id";
 const BOOKING_COLUMNS =
-  "case_id, slot_id, booked_by, held_since, paid_at, deposit_paid_at, deposit_paid_by, deposit_livemode";
+  "case_id, slot_id, booked_by, held_since, paid_at, deposit_paid_at, deposit_paid_by, deposit_livemode, deposit_cents";
 
 async function withCasesAndFirms(rows: SlotBookingRow[]): Promise<BookingDetail[]> {
   if (!rows.length) return [];

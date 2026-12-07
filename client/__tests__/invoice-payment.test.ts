@@ -288,6 +288,36 @@ describe("summarizePayments", () => {
     });
   });
 
+  it("counts a check deposit at the amount it was recorded for", () => {
+    expect(summarizePayments(115000, [], true, 25500)).toMatchObject({
+      paidCents: 25500,
+      depositCents: 25500,
+      balanceCents: 89500,
+      remainingCents: 89500,
+      depositPaid: true,
+      fullyPaid: false,
+    });
+    // Rows recorded before the amount was kept fall back to 30% of the total.
+    expect(summarizePayments(115000, [], true, null)).toMatchObject({
+      paidCents: 34500,
+      depositCents: 34500,
+      balanceCents: 80500,
+      remainingCents: 80500,
+      depositPaid: true,
+    });
+  });
+
+  it("credits the deposit actually received after the total changes", () => {
+    const deposit = { amount_cents: 25500, status: "succeeded", payment_type: "deposit" as const };
+    expect(summarizePayments(115000, [deposit])).toMatchObject({
+      depositPaid: true,
+      depositCents: 25500,
+      balanceCents: 89500,
+      paidCents: 25500,
+      remainingCents: 89500,
+    });
+  });
+
   it("tracks the installments as they arrive", () => {
     expect(summarizePayments(150000, [deposit])).toMatchObject({
       paidCents: 45000,

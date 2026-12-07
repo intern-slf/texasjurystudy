@@ -331,7 +331,7 @@ export default async function InvoicePage({
               <dl className="mt-3 space-y-2 text-sm">
                 <div className="flex items-center justify-between gap-4">
                   <dt className="text-slate-600">
-                    30% deposit
+                    {invoice.depositPaid ? "Deposit" : "30% deposit"}
                     <span className="ml-2 text-xs font-semibold text-slate-500">
                       {invoice.depositPaid ? "Received" : invoice.approved ? "Due now" : "Due when approved"}
                     </span>
@@ -340,7 +340,7 @@ export default async function InvoicePage({
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <dt className="text-slate-600">
-                    70% balance
+                    {invoice.depositPaid ? "Balance" : "70% balance"}
                     <span className="ml-2 text-xs font-semibold text-slate-500">
                       {invoice.dueAt ? `Due ${formatDeadline(invoice.dueAt)}` : "Due on focus-group day"}
                     </span>

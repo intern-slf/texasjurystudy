@@ -193,12 +193,19 @@ export async function markCasePaidOnline(caseId: string, paidAt: string): Promis
 export async function markCaseDepositPaidOnline(
   caseId: string,
   paidAt: string,
-  livemode: boolean
+  livemode: boolean,
+  amountCents: number
 ): Promise<void> {
   const update = () =>
     supabaseAdmin
       .from("requestee_slot_bookings")
-      .update({ deposit_paid_at: paidAt, deposit_paid_by: null, deposit_livemode: livemode, updated_at: paidAt })
+      .update({
+        deposit_paid_at: paidAt,
+        deposit_paid_by: null,
+        deposit_livemode: livemode,
+        deposit_cents: amountCents,
+        updated_at: paidAt,
+      })
       .eq("case_id", caseId)
       .is("deposit_paid_at", null)
       .select("case_id");
@@ -217,7 +224,13 @@ export async function markCaseDepositPaidOnline(
 
   const insert = await supabaseAdmin
     .from("requestee_slot_bookings")
-    .insert({ case_id: caseId, deposit_paid_at: paidAt, deposit_livemode: livemode, updated_at: paidAt });
+    .insert({
+      case_id: caseId,
+      deposit_paid_at: paidAt,
+      deposit_livemode: livemode,
+      deposit_cents: amountCents,
+      updated_at: paidAt,
+    });
   if (!insert.error) return;
   if (insert.error.code === "23505") {
     const retry = await update();
@@ -356,7 +369,7 @@ export async function applyCheckoutEvent(event: Stripe.Event): Promise<string> {
     // The case first: if this fails, the row stays unpaid and Stripe's retry
     // does both. A deposit leaves paid_at null and records the deposit marker.
     if (verdict === "pay") await markCasePaidOnline(caseId, paidAt);
-    else await markCaseDepositPaidOnline(caseId, paidAt, event.livemode);
+    else await markCaseDepositPaidOnline(caseId, paidAt, event.livemode, charged);
     const moved = await moveInvoicePayment(session.id, "succeeded", { ...settled, succeeded_at: paidAt });
     if (moved) await notifyAdminQuietly(moved, verdict === "deposit" ? "deposit" : "paid", invoice);
     await closeOpenPaymentsQuietly(caseId, session.id);

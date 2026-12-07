@@ -12,6 +12,7 @@ import {
   type InvoiceView,
 } from "@/lib/invoice";
 import type { PaymentLedgerRow } from "@/lib/paymentSchedule";
+import { summarizePayments } from "@/lib/paymentSchedule";
 import { depositMarkerCounts, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 import { presenterDiscountFor } from "@/lib/presenterDiscountServer";
 
@@ -68,7 +69,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     supabaseAdmin.from("roles").select("email").eq("user_id", firmId).maybeSingle(),
     supabaseAdmin.from("invoices").select(INVOICE_COLUMNS).eq("case_id", caseId).maybeSingle(),
     // Read here rather than importing invoicePaymentData, which imports this
-    // module: the succeeded rows are what freeze an invoice after a deposit.
+    // module: the succeeded rows are what the invoice credits as received.
     supabaseAdmin
       .from("invoice_payments")
       .select("amount_cents, status, payment_type, livemode")
@@ -99,12 +100,17 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     (paymentRows ?? []) as (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> &
       Pick<InvoicePaymentRow, "livemode">)[]
   );
-  // A sandbox payment never freezes a live invoice, nor a live one a sandbox's.
-  const paymentMade =
-    depositMarkerCounts(booking) || payments.some((p) => p.status === "succeeded");
+  // What has actually arrived, so an invoice can follow a price change without
+  // ever being revised below the money already received.
+  const paidCents = summarizePayments(
+    content.total_cents,
+    payments,
+    depositMarkerCounts(booking),
+    booking?.deposit_cents ?? null
+  ).paidCents;
   const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
 
-  switch (planInvoice({ record, content, theCase, booking, paymentMade })) {
+  switch (planInvoice({ record, content, theCase, booking, paidCents })) {
     case "issue": {
       const { data: issued, error: issueError } = await supabaseAdmin
         .rpc("issue_invoice", {

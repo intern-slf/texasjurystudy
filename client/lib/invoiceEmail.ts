@@ -148,11 +148,11 @@ export function invoiceEmailHtml(
         ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:6px;margin:0 0 16px;">
       <tr><td colspan="2" style="padding:12px 20px 4px;${LABEL}">Payment schedule</td></tr>
       <tr>
-        <td style="padding:6px 20px;font-size:14px;color:#475569;">30% deposit <span style="color:#64748b;">${invoice.depositPaid ? "(received)" : invoice.approved ? "(due now)" : "(due when approved)"}</span></td>
+        <td style="padding:6px 20px;font-size:14px;color:#475569;">${invoice.depositPaid ? "Deposit" : "30% deposit"} <span style="color:#64748b;">${invoice.depositPaid ? "(received)" : invoice.approved ? "(due now)" : "(due when approved)"}</span></td>
         <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${deposit}</td>
       </tr>
       <tr>
-        <td style="padding:6px 20px;font-size:14px;color:#475569;">70% balance <span style="color:#64748b;">${invoice.dueAt ? `(due ${escHtml(formatDeadline(invoice.dueAt))})` : "(due on focus-group day)"}</span></td>
+        <td style="padding:6px 20px;font-size:14px;color:#475569;">${invoice.depositPaid ? "Balance" : "70% balance"} <span style="color:#64748b;">${invoice.dueAt ? `(due ${escHtml(formatDeadline(invoice.dueAt))})` : "(due on focus-group day)"}</span></td>
         <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${balance}</td>
       </tr>
       <tr>

@@ -148,30 +148,44 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
 
   it("voids a cancelled case even after a deposit, unless it is already voided or fully paid", () => {
     const cancelled = aCase({ admin_status: "rejected" });
-    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: unpaid, paymentMade: true })).toBe("void");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: unpaid, paidCents: 51000 })).toBe("void");
     expect(
       planInvoice({
         record: aRecord(contentFor(), { voided_at: heldSince }),
         content: contentFor(),
         theCase: cancelled,
         booking: unpaid,
-        paymentMade: true,
+        paidCents: 51000,
       })
     ).toBe("none");
-    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: paid, paymentMade: true })).toBe("none");
-    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: aCase(), booking: unpaid, paymentMade: true })).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: paid, paidCents: 51000 })).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: aCase(), booking: unpaid, paidCents: 0 })).toBe("none");
   });
 
   it("revives a voided invoice when its case is restored, even after a deposit", () => {
     const voided = aRecord(contentFor(), { voided_at: heldSince });
     const approvedAgain = aCase();
     const stillRejected = aCase({ admin_status: "rejected" });
-    expect(planInvoice({ record: voided, content: contentFor(), theCase: approvedAgain, booking: unpaid, paymentMade: true })).toBe("revise");
-    expect(planInvoice({ record: voided, content: contentFor(), theCase: stillRejected, booking: unpaid, paymentMade: true })).toBe("none");
+    expect(planInvoice({ record: voided, content: contentFor(), theCase: approvedAgain, booking: unpaid, paidCents: 51000 })).toBe("revise");
+    expect(planInvoice({ record: voided, content: contentFor(), theCase: stillRejected, booking: unpaid, paidCents: 51000 })).toBe("none");
   });
 
-  it("still freezes an invoice that stands once a payment is made", () => {
-    expect(planInvoice({ record: aRecord(), content: changed, theCase: aCase(), booking: unpaid, paymentMade: true })).toBe("none");
+  it("follows a price rise after a deposit, crediting what was paid", () => {
+    const record = aRecord(contentFor(), { total_cents: 85_000 });
+    const content = { ...contentFor(), total_cents: 115_000 };
+    expect(planInvoice({ record, content, theCase: aCase(), booking: unpaid, paidCents: 25_500 })).toBe("revise");
+  });
+
+  it("never revises an invoice below the money already received", () => {
+    const record = aRecord(contentFor(), { total_cents: 85_000 });
+    const content = { ...contentFor(), total_cents: 20_000 };
+    expect(planInvoice({ record, content, theCase: aCase(), booking: unpaid, paidCents: 25_500 })).toBe("none");
+  });
+
+  it("freezes the invoice once the case is fully paid", () => {
+    expect(
+      planInvoice({ record: aRecord(), content: changed, theCase: aCase(), booking: paid, paidCents: 170_000 })
+    ).toBe("none");
   });
 
   it("compares lines field by field, whatever order the database returns their keys in", () => {

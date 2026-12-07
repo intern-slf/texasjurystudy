@@ -301,9 +301,11 @@ describe("emailInvoice", () => {
     expect(html).toContain("Your deposit is received");
     expect(html).toContain("Remaining balance");
     expect(html).toContain("$1,190.00");
-    expect(html).toContain("30% deposit");
+    expect(html).toContain("Deposit");
     expect(html).toContain("(received)");
-    expect(pdfHas("30% deposit (received)")).toBe(true);
+    expect(html).not.toContain("30% deposit");
+    expect(pdfHas("Deposit (received)")).toBe(true);
+    expect(pdfHas("Balance (due Thu, Oct 29, 11:59 PM CT)")).toBe(true);
   });
 
   it("counts a check deposit an admin recorded on the booking", async () => {

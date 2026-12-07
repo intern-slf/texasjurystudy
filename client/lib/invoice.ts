@@ -123,6 +123,8 @@ type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
   deposit_paid_at?: string | null;
   /** Null for a check deposit; the Stripe mode for an online one. */
   deposit_livemode?: boolean | null;
+  /** What the recorded deposit was for, so a price change doesn't change it. */
+  deposit_cents?: number | null;
 };
 
 const DATE_WITH_YEAR: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
@@ -359,21 +361,22 @@ export function sameContent(a: InvoiceContent, b: InvoiceContent): boolean {
  *               back, even after a deposit: payment freezes an invoice only while
  *               it stands)
  *   void       the case was rejected or archived, and the invoice is not fully paid
- *   none       nothing: no invoice is due yet, it's paid, or it already matches
+ *   none       nothing: no invoice is due yet, it's paid, it already matches, or
+ *               the new total would be less than money already received
  */
 export function planInvoice({
   record,
   content,
   theCase,
   booking,
-  paymentMade = false,
+  paidCents = 0,
 }: {
   record: Pick<InvoiceRecord, keyof InvoiceContent | "voided_at"> | null;
   content: InvoiceContent;
   theCase: Pick<InvoiceCase, "admin_status" | "deleted_at">;
   booking: Booking | null;
-  /** A succeeded payment or a check deposit: revisions would break it. */
-  paymentMade?: boolean;
+  /** Money received so far: an invoice is never revised below it. */
+  paidCents?: number;
 }): "issue" | "revise" | "void" | "none" {
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
   if (booking?.paid_at) return "none";
@@ -382,7 +385,8 @@ export function planInvoice({
   // deposit: the deposit was taken on a case that then went away, so the
   // restored invoice has to be re-issued before the balance can be collected.
   if (record.voided_at) return isInvoiceable(theCase, booking) ? "revise" : "none";
-  if (paymentMade) return "none";
+  // Never revise an invoice below what has been received: staff sort out refunds.
+  if (content.total_cents < paidCents) return "none";
   return sameContent(record, content) ? "none" : "revise";
 }
 
@@ -412,7 +416,12 @@ export function invoiceView({
   const due = !paidAt && !record.voided_at ? paymentDueAt({ slot, sessionDate: sessionTime?.sessionDate }) : null;
   // Only rows from this deployment's Stripe mode count: a sandbox payment
   // never pays a live invoice, nor a live one a sandbox's.
-  const summary = summarizePayments(record.total_cents, sameModeRows(payments), depositMarkerCounts(booking));
+  const summary = summarizePayments(
+    record.total_cents,
+    sameModeRows(payments),
+    depositMarkerCounts(booking),
+    booking?.deposit_cents ?? null
+  );
 
   let status: InvoiceStatus;
   if (paidAt) status = "paid";
