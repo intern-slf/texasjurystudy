@@ -50,7 +50,13 @@ vi.mock("@/lib/supabase/admin", () => ({
 }));
 // What brings the case's invoice up to date; tested in invoice.test.ts.
 const syncInvoiceQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
-vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly }));
+// What a would-be code would do to the invoice total, read without writing.
+const invoiceTotalWithDiscount = vi.hoisted(() =>
+  vi.fn<(caseId: string, percentOff: number | null) => Promise<{ totalCents: number; paidCents: number } | null>>(
+    async () => null
+  )
+);
+vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly, invoiceTotalWithDiscount }));
 // Closes payment pages left open before the discount changes; tested in invoice-payment.test.ts.
 const closeOpenPayments = vi.hoisted(() => vi.fn<(caseId: string) => Promise<"clear" | "in_flight">>(async () => "clear"));
 vi.mock("@/lib/invoicePaymentData", () => ({ closeOpenPayments }));
@@ -65,6 +71,7 @@ import {
   setPromoCodeActive,
 } from "@/lib/actions/adminPromoCode";
 import { PAID_MESSAGE, adminPromoMessage, firmPromoMessage, type PromoCodeInput } from "@/lib/promoCode";
+import { BELOW_PAID_MESSAGE } from "@/lib/promoCodeData";
 
 const ADMIN = "0a000000-0000-4000-8000-000000000001";
 const FIRM = "0f000000-0000-4000-8000-000000000001";
@@ -101,6 +108,8 @@ beforeEach(() => {
   rpcAnswer = () => ({ data: null, error: null });
   syncInvoiceQuietly.mockClear();
   closeOpenPayments.mockClear();
+  invoiceTotalWithDiscount.mockClear();
+  invoiceTotalWithDiscount.mockResolvedValue(null);
 });
 
 const answers = (data: unknown): typeof rpcAnswer => () => ({ data, error: null });
@@ -174,6 +183,7 @@ describe("a firm applying a code to its case", () => {
   it("applies it for the case's firm, as the firm, and brings the invoice up to date", async () => {
     expect(await applyPromoCode(CASE, "fall10")).toEqual({ ok: true, percentOff: 10 });
     expect(rpcCalls).toEqual([
+      { name: "check_promo_code", args: { p_code: "FALL10", p_firm_id: FIRM, p_case_id: CASE } },
       {
         name: "apply_promo_code",
         args: { p_case_id: CASE, p_code: "FALL10", p_firm_id: FIRM, p_applied_by: FIRM, p_by_admin: false },
@@ -185,6 +195,44 @@ describe("a firm applying a code to its case", () => {
   it("works on a case assigned to the firm by staff, checking the code against that firm", async () => {
     expect(await applyPromoCode(ASSIGNED_CASE, "FALL10")).toEqual({ ok: true, percentOff: 10 });
     expect(rpcCalls[0].args.p_firm_id).toBe(FIRM);
+  });
+
+  it("applies a code after a deposit when the total stays above what was paid", async () => {
+    rpcAnswer = (name) =>
+      name === "check_promo_code"
+        ? { data: [{ outcome: "ok", promo_code_id: CODE_ID, percent_off: 10 }], error: null }
+        : { data: [{ outcome: "applied", percent_off: 10 }], error: null };
+    invoiceTotalWithDiscount.mockResolvedValue({ totalCents: 45_000, paidCents: 25_500 });
+
+    expect(await applyPromoCode(CASE, "FALL10")).toEqual({ ok: true, percentOff: 10 });
+    expect(invoiceTotalWithDiscount).toHaveBeenCalledWith(CASE, 10);
+    expect(rpcCalls.map((call) => call.name)).toEqual(["check_promo_code", "apply_promo_code"]);
+    expect(syncInvoiceQuietly).toHaveBeenCalledWith(CASE);
+  });
+
+  it("refuses a code that would take the invoice below a deposit already paid", async () => {
+    rpcAnswer = (name) =>
+      name === "check_promo_code"
+        ? { data: [{ outcome: "ok", promo_code_id: CODE_ID, percent_off: 60 }], error: null }
+        : { data: [{ outcome: "applied", percent_off: 60 }], error: null };
+    invoiceTotalWithDiscount.mockResolvedValue({ totalCents: 20_000, paidCents: 25_500 });
+
+    expect(await applyPromoCode(CASE, "FALL10")).toEqual({ ok: false, error: BELOW_PAID_MESSAGE });
+    expect(invoiceTotalWithDiscount).toHaveBeenCalledWith(CASE, 60);
+    expect(rpcCalls.map((call) => call.name)).toEqual(["check_promo_code"]);
+    expect(syncInvoiceQuietly).not.toHaveBeenCalled();
+  });
+
+  it("applies a code when no money has been received, as before", async () => {
+    rpcAnswer = (name) =>
+      name === "check_promo_code"
+        ? { data: [{ outcome: "ok", promo_code_id: CODE_ID, percent_off: 10 }], error: null }
+        : { data: [{ outcome: "applied", percent_off: 10 }], error: null };
+    invoiceTotalWithDiscount.mockResolvedValue({ totalCents: 20_000, paidCents: 0 });
+
+    expect(await applyPromoCode(CASE, "FALL10")).toEqual({ ok: true, percentOff: 10 });
+    expect(rpcCalls.map((call) => call.name)).toEqual(["check_promo_code", "apply_promo_code"]);
+    expect(syncInvoiceQuietly).toHaveBeenCalledWith(CASE);
   });
 
   it("treats another firm's case as one that doesn't exist", async () => {
@@ -401,6 +449,10 @@ describe("an admin putting a discount on a firm's case", () => {
     expect(await adminApplyPromoCode(ASSIGNED_CASE, "fall10")).toEqual({ ok: true });
     expect(rpcCalls).toEqual([
       {
+        name: "check_promo_code",
+        args: { p_code: "FALL10", p_firm_id: FIRM, p_case_id: ASSIGNED_CASE },
+      },
+      {
         name: "apply_promo_code",
         args: { p_case_id: ASSIGNED_CASE, p_code: "FALL10", p_firm_id: FIRM, p_applied_by: ADMIN, p_by_admin: true },
       },
@@ -411,6 +463,18 @@ describe("an admin putting a discount on a firm's case", () => {
   it("is told the actual reason a code was refused", async () => {
     rpcAnswer = answers([{ outcome: "not_for_firm", percent_off: null }]);
     expect(await adminApplyPromoCode(CASE, "FALL10")).toEqual({ ok: false, error: adminPromoMessage("not_for_firm") });
+    expect(syncInvoiceQuietly).not.toHaveBeenCalled();
+  });
+
+  it("won't apply a code that would take the invoice below what has been paid", async () => {
+    rpcAnswer = (name) =>
+      name === "check_promo_code"
+        ? { data: [{ outcome: "ok", promo_code_id: CODE_ID, percent_off: 60 }], error: null }
+        : { data: [{ outcome: "applied", percent_off: 60 }], error: null };
+    invoiceTotalWithDiscount.mockResolvedValue({ totalCents: 20_000, paidCents: 25_500 });
+
+    expect(await adminApplyPromoCode(ASSIGNED_CASE, "FALL10")).toEqual({ ok: false, error: BELOW_PAID_MESSAGE });
+    expect(rpcCalls.map((call) => call.name)).toEqual(["check_promo_code"]);
     expect(syncInvoiceQuietly).not.toHaveBeenCalled();
   });
 

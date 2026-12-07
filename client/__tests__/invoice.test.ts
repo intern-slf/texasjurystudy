@@ -377,6 +377,7 @@ const db = vi.hoisted(() => ({
   caseRow: null as Record<string, unknown> | null,
   invoice: null as Record<string, unknown> | null,
   booking: null as Record<string, unknown> | null,
+  payments: [] as Record<string, unknown>[],
   rpc: vi.fn(),
   updates: [] as Record<string, unknown>[],
 }));
@@ -385,6 +386,7 @@ vi.mock("@/lib/supabase/admin", () => {
   const read = (table: string) => {
     if (table === "cases") return db.caseRow;
     if (table === "invoices") return db.invoice;
+    if (table === "invoice_payments") return db.payments;
     if (table === "confidentiality_agreements_requestee") return { first_name: "Jane", last_name: "Doe" };
     if (table === "roles") return { email: "jane@firm.com" };
     return null;
@@ -392,7 +394,14 @@ vi.mock("@/lib/supabase/admin", () => {
   return {
     supabaseAdmin: {
       from: (table: string) => ({
-        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: read(table), error: null }) }) }),
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: read(table), error: null }),
+            // Awaited directly for the payment rows, which are a list.
+            then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
+              Promise.resolve({ data: read(table), error: null }).then(resolve),
+          }),
+        }),
         update: (changes: Record<string, unknown>) => {
           db.updates.push(changes);
           return {
@@ -428,6 +437,7 @@ describe("syncInvoice", () => {
     db.caseRow = row();
     db.invoice = null;
     db.booking = { case_id: CASE_ID, slot_id: "slot-1", held_since: heldSince, paid_at: null };
+    db.payments = [];
     db.rpc.mockReset();
     db.updates = [];
   });
@@ -495,6 +505,35 @@ describe("syncInvoice", () => {
   it("returns null for no such case", async () => {
     db.caseRow = null;
     expect(await sync()).toBeNull();
+  });
+
+  it("reads the total a would-be discount would leave, and what's paid, without writing", async () => {
+    const { invoiceTotalWithDiscount } = await import("@/lib/invoiceData");
+    expect(await invoiceTotalWithDiscount(CASE_ID, 10)).toEqual({ totalCents: 153_000, paidCents: 0 });
+    expect(await invoiceTotalWithDiscount(CASE_ID, null)).toEqual({ totalCents: 170_000, paidCents: 0 });
+    expect(db.updates).toEqual([]);
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it("has no total to check for a case that doesn't exist", async () => {
+    db.caseRow = null;
+    const { invoiceTotalWithDiscount } = await import("@/lib/invoiceData");
+    expect(await invoiceTotalWithDiscount(CASE_ID, 10)).toBeNull();
+  });
+
+  it("credits a deposit exactly as syncInvoice does", async () => {
+    db.invoice = aRecord();
+    db.payments = [{ amount_cents: 51_000, status: "succeeded", payment_type: "deposit", livemode: false }];
+    const { invoiceTotalWithDiscount } = await import("@/lib/invoiceData");
+
+    const synced = await sync();
+    const checked = await invoiceTotalWithDiscount(CASE_ID, 10);
+
+    // syncInvoice reads the case's own discount (none here): 170_000, credited
+    // with the 51_000 deposit. The helper reads what a 10% code would do.
+    expect(checked).toEqual({ totalCents: 153_000, paidCents: 51_000 });
+    expect(synced?.invoice?.paidCents).toBe(51_000);
+    expect(synced?.invoice?.totalCents).toBe(170_000);
   });
 });
 

@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireRequestee } from "@/lib/requireRequestee";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
 import { closeOpenPayments } from "@/lib/invoicePaymentData";
+import { belowPaidFloor, checkPromoForFirm } from "@/lib/promoCodeData";
 import { PAID_MESSAGE, firmPromoMessage, isValidPromoCode, normalizePromoCode } from "@/lib/promoCode";
 
 // A law firm's own promo code actions. Every export starts with
@@ -78,16 +79,10 @@ export async function checkPromoCode(code: string): Promise<{ ok: true; code: st
   const normalized = normalizePromoCode(code);
   if (!isValidPromoCode(normalized)) return fail(firmPromoMessage("not_found"));
 
-  const { data, error } = await supabaseAdmin
-    .rpc("check_promo_code", { p_code: normalized, p_firm_id: userId })
-    .maybeSingle();
-  if (error) {
-    console.error("[checkPromoCode] check failed:", error);
-    return fail("Couldn't check that promo code. Try again.");
-  }
-  const result = data as { outcome: string; percent_off: number | null } | null;
-  if (result?.outcome !== "ok" || !result.percent_off) return fail(firmPromoMessage(result?.outcome));
-  return { ok: true, code: normalized, percentOff: result.percent_off };
+  const checked = await checkPromoForFirm(normalized, userId);
+  if (!checked) return fail("Couldn't check that promo code. Try again.");
+  if (checked.outcome !== "ok" || !checked.percentOff) return fail(firmPromoMessage(checked.outcome));
+  return { ok: true, code: normalized, percentOff: checked.percentOff };
 }
 
 /* =========================
@@ -108,6 +103,12 @@ export async function applyPromoCode(
 
   const hold = await paymentHold(caseId);
   if (hold) return fail(hold);
+
+  const checked = await checkPromoForFirm(normalized, firmId, caseId);
+  if (!checked) return fail("Couldn't apply that promo code. Try again.");
+
+  const floor = await belowPaidFloor(caseId, checked.outcome === "ok" ? checked.percentOff : null);
+  if (floor) return fail(floor);
 
   const { data, error } = await supabaseAdmin
     .rpc("apply_promo_code", {

@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getBookingsForCases } from "@/lib/slotBookingData";
 import { getCaseDiscount } from "@/lib/caseDiscountData";
-import { caseSessionTime, type CaseSessionRow } from "@/lib/case/caseSessionTime";
+import { caseSessionTime, type CaseSessionRow, type CaseSessionTime } from "@/lib/case/caseSessionTime";
 import {
   invoiceContent,
   invoiceView,
@@ -15,6 +15,8 @@ import type { PaymentLedgerRow } from "@/lib/paymentSchedule";
 import { summarizePayments } from "@/lib/paymentSchedule";
 import { depositMarkerCounts, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 import { presenterDiscountFor } from "@/lib/presenterDiscountServer";
+import type { SlotBookingRow } from "@/lib/slotBooking";
+import type { TimeSlot } from "@/lib/requesteeTimeSlots";
 
 /**
  * Keeps a case's invoice in public.invoices (20261023_invoices.sql) and reads
@@ -44,12 +46,31 @@ const INVOICE_COLUMNS =
   "id, invoice_number, case_id, issued_at, billed_to_name, billed_to_email, case_title, delivery_mode, lines, " +
   "total_cents, revised_at, voided_at";
 
+type PaymentRowForInvoice = Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> &
+  Pick<InvoicePaymentRow, "livemode">;
+
+type InvoiceInputs = {
+  theCase: CaseRow;
+  firmId: string;
+  booking: (SlotBookingRow & { slot: TimeSlot | null }) | null;
+  slot: TimeSlot | null;
+  sessionTime: CaseSessionTime | null;
+  content: ReturnType<typeof invoiceContent>;
+  payments: PaymentRowForInvoice[];
+  paidCents: number;
+  stored: InvoiceRecord | null;
+};
+
 /**
- * Brings the case's invoice up to date (issues, revises or voids it, as
- * planInvoice says) and returns it with where payment stands. Null when there
- * is no such case. Throws when a read or write fails.
+ * Everything syncInvoice and invoiceTotalWithDiscount build an invoice from,
+ * read the same way. `discountPercent` undefined means the discount kept on the
+ * case; a number or null is what a would-be code would make it. Null when there
+ * is no such case. Writes nothing; throws when a read fails.
  */
-export async function syncInvoice(caseId: string, nowMs: number = Date.now()): Promise<InvoiceData | null> {
+async function loadInvoiceInputs(
+  caseId: string,
+  discountPercent?: number | null
+): Promise<InvoiceInputs | null> {
   const { data, error } = await supabaseAdmin.from("cases").select(CASE_COLUMNS).eq("id", caseId).maybeSingle();
   if (error) throw new Error(`Couldn't read the case: ${error.message}`);
   if (!data) return null;
@@ -60,7 +81,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   // A discount that can't be read throws, rather than revising the invoice without it.
   const [bookings, discount, { data: agreement }, { data: role }, { data: stored, error: invoiceError }, { data: paymentRows, error: paymentsError }] = await Promise.all([
     getBookingsForCases([caseId]),
-    getCaseDiscount(caseId),
+    discountPercent === undefined ? getCaseDiscount(caseId) : Promise.resolve(null),
     supabaseAdmin
       .from("confidentiality_agreements_requestee")
       .select("first_name, last_name")
@@ -89,17 +110,11 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
       name: agreement ? `${agreement.first_name ?? ""} ${agreement.last_name ?? ""}`.trim() || null : null,
       email: (role?.email as string | null) ?? null,
     },
-    discountPercent: discount?.percentOff ?? null,
+    discountPercent: discountPercent === undefined ? discount?.percentOff ?? null : discountPercent,
     presenterDiscountPercent: presenterDiscountFor(theCase),
   });
 
-  let record = (stored as InvoiceRecord | null) ?? null;
-  const nowIso = new Date(nowMs).toISOString();
-
-  const payments = sameModeRows(
-    (paymentRows ?? []) as (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> &
-      Pick<InvoicePaymentRow, "livemode">)[]
-  );
+  const payments = sameModeRows((paymentRows ?? []) as PaymentRowForInvoice[]);
   // What has actually arrived, so an invoice can follow a price change without
   // ever being revised below the money already received.
   const paidCents = summarizePayments(
@@ -108,6 +123,46 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     depositMarkerCounts(booking),
     booking?.deposit_cents ?? null
   ).paidCents;
+
+  return {
+    theCase,
+    firmId,
+    booking,
+    slot,
+    sessionTime,
+    content,
+    payments,
+    paidCents,
+    stored: (stored as InvoiceRecord | null) ?? null,
+  };
+}
+
+/**
+ * The invoice total a code would leave, and the money already received, without
+ * writing anything. For the promo actions: a code that would take the invoice
+ * below what has been paid is refused. Null when there is no such case.
+ */
+export async function invoiceTotalWithDiscount(
+  caseId: string,
+  percentOff: number | null
+): Promise<{ totalCents: number; paidCents: number } | null> {
+  const inputs = await loadInvoiceInputs(caseId, percentOff);
+  if (!inputs) return null;
+  return { totalCents: inputs.content.total_cents, paidCents: inputs.paidCents };
+}
+
+/**
+ * Brings the case's invoice up to date (issues, revises or voids it, as
+ * planInvoice says) and returns it with where payment stands. Null when there
+ * is no such case. Throws when a read or write fails.
+ */
+export async function syncInvoice(caseId: string, nowMs: number = Date.now()): Promise<InvoiceData | null> {
+  const inputs = await loadInvoiceInputs(caseId);
+  if (!inputs) return null;
+  const { theCase, firmId, booking, slot, sessionTime, content, payments, paidCents } = inputs;
+
+  let record = inputs.stored;
+  const nowIso = new Date(nowMs).toISOString();
   const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
 
   switch (planInvoice({ record, content, theCase, booking, paidCents })) {
