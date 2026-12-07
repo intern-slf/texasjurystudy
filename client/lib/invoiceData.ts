@@ -159,7 +159,11 @@ export async function invoiceTotalWithDiscount(
  * planInvoice says) and returns it with where payment stands. Null when there
  * is no such case. Throws when a read or write fails.
  */
-export async function syncInvoice(caseId: string, nowMs: number = Date.now()): Promise<InvoiceData | null> {
+export async function syncInvoice(
+  caseId: string,
+  nowMs: number = Date.now(),
+  { allowReopen = false }: { allowReopen?: boolean } = {}
+): Promise<InvoiceData | null> {
   const inputs = await loadInvoiceInputs(caseId);
   if (!inputs) return null;
   const { theCase, firmId, booking, slot, sessionTime, content, payments, paidCents } = inputs;
@@ -172,7 +176,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   // offline money, so it is no longer the one that was read.
   let viewBooking = booking;
 
-  switch (planInvoice({ record, content, theCase, booking, paidCents })) {
+  switch (planInvoice({ record, content, theCase, booking, paidCents, allowReopen })) {
     case "issue": {
       const { data: issued, error: issueError } = await supabaseAdmin
         .rpc("issue_invoice", {

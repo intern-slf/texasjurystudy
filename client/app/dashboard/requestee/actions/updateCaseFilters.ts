@@ -37,7 +37,7 @@ export async function updateCaseFilters(caseId: string, filters: object) {
   // so tell staff; the filter save itself must not fail over that.
   await closeOpenPaymentsQuietly(caseId);
   try {
-    const synced = await syncInvoice(caseId);
+    const synced = await syncInvoice(caseId, Date.now(), { allowReopen: true });
     if (synced?.reopened === true) {
       const title = synced.invoice?.caseTitle ?? caseId;
       const remaining = formatCents(synced.invoice?.remainingCents ?? 0);

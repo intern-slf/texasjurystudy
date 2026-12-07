@@ -164,8 +164,10 @@ describe("the invoice", () => {
 
   it("is left alone once paid, except a price rise reopens it for the difference", () => {
     const paid = { held_since: "2026-10-20T15:00:00.000Z", paid_at: "2026-10-21T15:00:00.000Z" };
-    // Removing a discount raises the price, so the paid invoice reopens.
-    expect(planInvoice({ record: record(10), content: content(null), theCase, booking: paid })).toBe("reopen");
+    // A paid case's discount is locked, so only a filter save can raise its
+    // price: that save may reopen it, a page view never does.
+    expect(planInvoice({ record: record(10), content: content(null), theCase, booking: paid, allowReopen: true })).toBe("reopen");
+    expect(planInvoice({ record: record(10), content: content(null), theCase, booking: paid })).toBe("none");
     // A cheaper invoice stays frozen: staff sort out refunds.
     expect(planInvoice({ record: record(10), content: content(20), theCase, booking: paid })).toBe("none");
   });

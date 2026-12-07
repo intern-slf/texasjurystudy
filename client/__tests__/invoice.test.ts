@@ -136,7 +136,7 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
     ["no invoice, case rejected", null, aCase({ admin_status: "rejected" }), unpaid, contentFor(), "none"],
     ["unpaid, unchanged", aRecord(), aCase(), unpaid, contentFor(), "none"],
     ["unpaid, case changed", aRecord(), aCase(), unpaid, changed, "revise"],
-    ["paid, price up: reopens for the difference", aRecord(), aCase(), paid, changed, "reopen"],
+    ["paid, price up, page view: stays paid", aRecord(), aCase(), paid, changed, "none"],
     ["unpaid, case rejected", aRecord(), aCase({ admin_status: "rejected" }), unpaid, contentFor(), "void"],
     ["unpaid, case archived", aRecord(), aCase({ deleted_at: heldSince }), null, contentFor(), "void"],
     ["paid, case rejected: stays paid", aRecord(), aCase({ admin_status: "rejected" }), paid, contentFor(), "none"],
@@ -188,7 +188,9 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
     // Three added filters take the one-hour price from $850 to $1,150.
     const raised = contentFor(aCase({ hours_requested: 1, filters: FILTERS }));
     expect(raised.total_cents).toBe(115_000);
-    expect(planInvoice({ record, content: raised, theCase: aCase(), booking: paidBooking })).toBe("reopen");
+    expect(planInvoice({ record, content: raised, theCase: aCase(), booking: paidBooking, allowReopen: true })).toBe("reopen");
+    // Only the firm's filter save may reopen: a page view leaves a paid case alone.
+    expect(planInvoice({ record, content: raised, theCase: aCase(), booking: paidBooking })).toBe("none");
     // A lower price changes nothing: staff refund, the invoice stays as paid.
     expect(
       planInvoice({
@@ -473,9 +475,9 @@ describe("syncInvoice", () => {
     db.updates = [];
   });
 
-  async function sync() {
+  async function sync(opts: { allowReopen?: boolean } = {}) {
     const { syncInvoice } = await import("@/lib/invoiceData");
-    return syncInvoice(CASE_ID, NOW);
+    return syncInvoice(CASE_ID, NOW, opts);
   }
 
   it("issues a billed case's invoice through issue_invoice, dated when the time was held", async () => {
@@ -540,7 +542,11 @@ describe("syncInvoice", () => {
       offline_paid_cents: null,
     };
 
-    const result = await sync();
+    // A page view never reopens a paid case, even with the price up.
+    expect((await sync())?.reopened).toBeUndefined();
+    expect(db.updates).toHaveLength(0);
+
+    const result = await sync({ allowReopen: true });
 
     expect(db.updates[0]).toMatchObject({
       paid_at: null,

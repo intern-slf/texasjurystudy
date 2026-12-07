@@ -223,6 +223,10 @@ export async function adminSetCaseDiscount(caseId: string, percentOff: number): 
   if (!isValidPercentOff(percentOff)) return fail("The discount is a whole number from 1 to 99 percent.");
   if (!(await caseFirm(caseId))) return fail(NO_CASE);
 
+  // Same floor as a code: never below the money already received.
+  const floor = await belowPaidFloor(caseId, percentOff);
+  if (floor) return fail(floor);
+
   const { data, error } = await supabaseAdmin.rpc("set_case_discount", {
     p_case_id: caseId,
     p_percent_off: percentOff,

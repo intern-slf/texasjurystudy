@@ -375,6 +375,7 @@ export function planInvoice({
   theCase,
   booking,
   paidCents = 0,
+  allowReopen = false,
 }: {
   record: Pick<InvoiceRecord, keyof InvoiceContent | "voided_at"> | null;
   content: InvoiceContent;
@@ -382,10 +383,16 @@ export function planInvoice({
   booking: Booking | null;
   /** Money received so far: an invoice is never revised below it. */
   paidCents?: number;
+  /**
+   * Only the firm's own filter save may reopen a paid invoice. Any other sync
+   * (a page view) leaves a paid case alone, so a pricing change made since an
+   * old case was paid never bills it again.
+   */
+  allowReopen?: boolean;
 }): "issue" | "revise" | "reopen" | "void" | "none" {
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
   if (booking?.paid_at) {
-    return isInvoiceable(theCase, booking) && !record.voided_at && content.total_cents > record.total_cents
+    return allowReopen && isInvoiceable(theCase, booking) && !record.voided_at && content.total_cents > record.total_cents
       ? "reopen"
       : "none";
   }
