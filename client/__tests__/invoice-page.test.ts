@@ -104,7 +104,8 @@ vi.mock("@/components/EmailInvoiceButton", () => ({
   default: ({ to }: { to: string }) => `[email to: ${to}]`,
 }));
 vi.mock("@/components/PayInvoiceButton", () => ({
-  default: ({ amountLabel }: { amountLabel: string }) => `[pay: ${amountLabel}]`,
+  default: ({ amountLabel, label }: { amountLabel: string; label?: string }) =>
+    `[pay: ${label ? `${label} — ` : ""}${amountLabel}]`,
 }));
 vi.mock("@/lib/stripe", () => ({
   onlinePaymentEnabled: () => mocks.payOnline.current,
@@ -320,6 +321,23 @@ describe("invoice page", () => {
     it("offers the whole invoice on the pay-in-full plan once approved", async () => {
       mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full", booking: { slot: null } }));
       expect((await render()).match(/\[pay: \$1,700\.00\]/g)).toHaveLength(2);
+    });
+
+    it("asks a reopened paid invoice for the remaining balance", async () => {
+      mocks.syncInvoice.mockResolvedValue(
+        data({
+          paymentPlan: "full",
+          booking: { slot: null },
+          payments: [{ amount_cents: 85000, status: "succeeded", payment_type: "full", livemode: false }],
+        })
+      );
+      mocks.payments.current = [
+        { status: "succeeded", amount_cents: 85000, payment_type: "full", livemode: false },
+      ];
+      const html = await render();
+      expect(html).toContain("Pay remaining balance — $850.00");
+      expect(html).toContain("Invoice total");
+      expect(html).toContain("$1,700.00");
     });
 
     it("offers no online payment before approval", async () => {

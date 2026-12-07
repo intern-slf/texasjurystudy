@@ -185,8 +185,15 @@ export default async function InvoicePage({
   // day to be due on.
   const paymentButtons = (placement: "toolbar" | "footer") => {
     if (invoice.status === "paid" || invoice.status === "void") return null;
-    const button = (kind: PaymentKind, label: string) => (
-      <PayInvoiceButton key={kind} caseId={caseId} amountLabel={label} kind={kind} placement={placement} />
+    const button = (kind: PaymentKind, label: string, payLabel?: string) => (
+      <PayInvoiceButton
+        key={kind}
+        caseId={caseId}
+        amountLabel={label}
+        kind={kind}
+        placement={placement}
+        label={payLabel}
+      />
     );
     if (invoice.paymentPlan === "deposit") {
       if (invoice.depositPaid) {
@@ -202,8 +209,11 @@ export default async function InvoicePage({
       );
     }
     // The pay-in-full plan is due once approved; legacy "scheduled" invoices
-    // stay due on the focus-group day, as they always were.
-    return blockFor("full") === null ? button("full", formatCents(invoice.remainingCents)) : null;
+    // stay due on the focus-group day, as they always were. A reopened paid
+    // invoice asks for the difference, not the whole new total.
+    return blockFor("full") === null
+      ? button("full", formatCents(invoice.remainingCents), invoice.paidCents > 0 ? "Pay remaining balance" : undefined)
+      : null;
   };
 
   return (

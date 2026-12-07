@@ -150,9 +150,11 @@ export default async function RequesteeCaseDetailPage({
           ? "Pay deposit (30%)"
           : nextKind === "balance"
             ? "Pay balance"
-            : invoice.paymentPlan === "full"
-              ? "Pay in full"
-              : "Pay invoice";
+            : invoice.paidCents > 0
+              ? "Pay remaining balance"
+              : invoice.paymentPlan === "full"
+                ? "Pay in full"
+                : "Pay invoice";
     }
   }
 

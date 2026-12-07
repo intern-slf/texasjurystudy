@@ -96,12 +96,17 @@ export type PaymentSummary = {
  * total after a deposit is paid, so it is the amount recorded when the check
  * arrived, not 30% of the new total. Null for rows recorded before the amount
  * was kept: then it falls back to 30% of the current total.
+ *
+ * `offlinePaidCents` is money received offline (by check) beyond the recorded
+ * deposit, kept on the booking when a fully paid case reopens because its
+ * price rose. It is separate from the deposit and counts directly.
  */
 export function summarizePayments(
   totalCents: number,
   payments: Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type">[],
   offlineDepositPaid = false,
-  offlineDepositCents?: number | null
+  offlineDepositCents?: number | null,
+  offlinePaidCents?: number | null
 ): PaymentSummary {
   const succeeded = payments.filter((p) => p.status === "succeeded");
   const depositCents = depositCentsFor(totalCents);
@@ -122,7 +127,9 @@ export function summarizePayments(
   );
   const offlineCounts = offlineDepositPaid && !onlineDepositPaid && onlineFullCents < totalCents;
   const paidCents =
-    succeeded.reduce((sum, p) => sum + p.amount_cents, 0) + (offlineCounts ? offlineAmount : 0);
+    succeeded.reduce((sum, p) => sum + p.amount_cents, 0) +
+    (offlineCounts ? offlineAmount : 0) +
+    (offlinePaidCents ?? 0);
   const depositPaid =
     offlineCounts ||
     onlineDepositPaid ||

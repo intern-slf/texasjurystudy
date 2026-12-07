@@ -163,10 +163,25 @@ describe("onlinePaymentBlock", () => {
 
   it("refuses a paid, void, in-flight or sub-50-cent invoice", () => {
     expect(onlinePaymentBlock({ ...owed, status: "paid" }, [])).toBe("paid");
-    expect(onlinePaymentBlock(owed, [{ status: "succeeded", livemode: false }])).toBe("paid");
+    // A succeeded full row only reads as paid once it covers the invoice.
+    expect(onlinePaymentBlock(owed, [{ status: "succeeded", livemode: false, amount_cents: 150000 }])).toBe("paid");
     expect(onlinePaymentBlock({ ...owed, status: "void" }, [])).toBe("void");
     expect(onlinePaymentBlock(owed, [{ status: "processing", livemode: false }])).toBe("processing");
     expect(onlinePaymentBlock({ ...owed, totalCents: 49 }, [])).toBe("too_small");
+  });
+
+  it("lets a reopened paid invoice be paid for the difference", () => {
+    const reopened = {
+      ...owed,
+      paymentPlan: "full" as const,
+      totalCents: 115000,
+      paidCents: 85000,
+      dueAt: null,
+    };
+    const paidInFull = [{ status: "succeeded" as const, livemode: false, amount_cents: 85000, payment_type: "full" as const }];
+    expect(onlinePaymentBlock(reopened, paidInFull)).toBeNull();
+    // Once the difference also arrives, the summary is fully paid.
+    expect(onlinePaymentBlock({ ...reopened, paidCents: 115000 }, paidInFull)).toBe("paid");
   });
 
   it("asks for a one-payment invoice once it has a due date, as before", () => {
@@ -329,6 +344,19 @@ describe("summarizePayments", () => {
       paidCents: 150000,
       remainingCents: 0,
       fullyPaid: true,
+    });
+  });
+
+  it("counts offline money kept when a paid case reopens", () => {
+    expect(summarizePayments(115000, [], false, null, 85000)).toMatchObject({
+      paidCents: 85000,
+      remainingCents: 30000,
+      fullyPaid: false,
+    });
+    // It is separate from a recorded check deposit.
+    expect(summarizePayments(115000, [], true, 25500, 85000)).toMatchObject({
+      paidCents: 110500,
+      remainingCents: 4500,
     });
   });
 

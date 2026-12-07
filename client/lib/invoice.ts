@@ -125,6 +125,8 @@ type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
   deposit_livemode?: boolean | null;
   /** What the recorded deposit was for, so a price change doesn't change it. */
   deposit_cents?: number | null;
+  /** Money received offline (by check) beyond a recorded deposit, kept when a paid case reopens (20261210). */
+  offline_paid_cents?: number | null;
 };
 
 const DATE_WITH_YEAR: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
@@ -360,6 +362,9 @@ export function sameContent(a: InvoiceContent, b: InvoiceContent): boolean {
  *   revise     unpaid, and the case has changed (or it was voided and the case is
  *               back, even after a deposit: payment freezes an invoice only while
  *               it stands)
+ *   reopen     paid in full, and the price has gone UP since: the stored invoice
+ *               is what was paid, so it opens again for the difference. A lower
+ *               price on a paid case changes nothing (staff refund instead).
  *   void       the case was rejected or archived, and the invoice is not fully paid
  *   none       nothing: no invoice is due yet, it's paid, it already matches, or
  *               the new total would be less than money already received
@@ -377,9 +382,13 @@ export function planInvoice({
   booking: Booking | null;
   /** Money received so far: an invoice is never revised below it. */
   paidCents?: number;
-}): "issue" | "revise" | "void" | "none" {
+}): "issue" | "revise" | "reopen" | "void" | "none" {
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
-  if (booking?.paid_at) return "none";
+  if (booking?.paid_at) {
+    return isInvoiceable(theCase, booking) && !record.voided_at && content.total_cents > record.total_cents
+      ? "reopen"
+      : "none";
+  }
   if (isCancelled(theCase)) return record.voided_at ? "none" : "void";
   // A voided invoice is revived once the case is billable again, even after a
   // deposit: the deposit was taken on a case that then went away, so the
@@ -420,7 +429,8 @@ export function invoiceView({
     record.total_cents,
     sameModeRows(payments),
     depositMarkerCounts(booking),
-    booking?.deposit_cents ?? null
+    booking?.deposit_cents ?? null,
+    booking?.offline_paid_cents ?? null
   );
 
   let status: InvoiceStatus;

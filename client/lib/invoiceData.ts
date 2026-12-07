@@ -30,6 +30,8 @@ export type InvoiceData = {
   invoice: InvoiceView | null;
   /** Who may see it besides an admin: the case's creator and its requestee. */
   ownerIds: string[];
+  /** This sync reopened a paid invoice because its price went up (20261210). */
+  reopened?: boolean;
 };
 
 type CaseRow = InvoiceCase & {
@@ -121,7 +123,8 @@ async function loadInvoiceInputs(
     content.total_cents,
     payments,
     depositMarkerCounts(booking),
-    booking?.deposit_cents ?? null
+    booking?.deposit_cents ?? null,
+    booking?.offline_paid_cents ?? null
   ).paidCents;
 
   return {
@@ -164,6 +167,10 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   let record = inputs.stored;
   const nowIso = new Date(nowMs).toISOString();
   const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+  let reopened = false;
+  // The booking the returned view reads: a reopen clears paid_at and keeps the
+  // offline money, so it is no longer the one that was read.
+  let viewBooking = booking;
 
   switch (planInvoice({ record, content, theCase, booking, paidCents })) {
     case "issue": {
@@ -188,6 +195,28 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     case "revise":
       record = await updateInvoice(record!.id, { ...content, revised_at: nowIso, voided_at: null });
       break;
+    case "reopen": {
+      // paid_at freezes the stored invoice at exactly what was paid in full.
+      // What no online payment row or recorded check deposit explains was paid
+      // offline (by check); keep it as a credit before clearing paid_at.
+      const onlineCents = payments
+        .filter((p) => p.status === "succeeded")
+        .reduce((sum, p) => sum + p.amount_cents, 0);
+      const checkDepositCents =
+        booking!.deposit_paid_by != null && booking!.deposit_paid_at ? (booking!.deposit_cents ?? 0) : 0;
+      const offline = Math.max(0, record!.total_cents - onlineCents - checkDepositCents);
+      const offlinePaidCents = offline > 0 ? offline : booking!.offline_paid_cents ?? null;
+      const { error: reopenError } = await supabaseAdmin
+        .from("requestee_slot_bookings")
+        .update({ paid_at: null, paid_by: null, offline_paid_cents: offlinePaidCents, updated_at: nowIso })
+        .eq("case_id", caseId)
+        .eq("paid_at", booking!.paid_at);
+      if (reopenError) throw new Error(`Couldn't reopen the paid invoice: ${reopenError.message}`);
+      viewBooking = { ...booking!, paid_at: null, offline_paid_cents: offlinePaidCents };
+      record = await updateInvoice(record!.id, { ...content, revised_at: nowIso, voided_at: null });
+      reopened = true;
+      break;
+    }
     case "void":
       record = await updateInvoice(record!.id, { voided_at: nowIso });
       break;
@@ -197,7 +226,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     invoice: record
       ? invoiceView({
           record,
-          booking,
+          booking: viewBooking,
           slot,
           sessionTime,
           nowMs,
@@ -207,6 +236,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
         })
       : null,
     ownerIds: [theCase.user_id, theCase.requestee_id].filter((id): id is string => !!id),
+    ...(reopened ? { reopened: true } : {}),
   };
 }
 
