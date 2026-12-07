@@ -91,14 +91,26 @@ export type PaymentSummary = {
  * admin records on the booking rather than in invoice_payments. Once the
  * deposit (or the whole invoice) has also arrived online, that row is the
  * record of it and the check marker stops counting, so it isn't counted twice.
+ *
+ * `offlineDepositCents` is what that check was for. Filters can change the
+ * total after a deposit is paid, so it is the amount recorded when the check
+ * arrived, not 30% of the new total. Null for rows recorded before the amount
+ * was kept: then it falls back to 30% of the current total.
+ *
+ * `offlinePaidCents` is money received offline (by check) beyond the recorded
+ * deposit, kept on the booking when a fully paid case reopens because its
+ * price rose. It is separate from the deposit and counts directly.
  */
 export function summarizePayments(
   totalCents: number,
   payments: Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type">[],
-  offlineDepositPaid = false
+  offlineDepositPaid = false,
+  offlineDepositCents?: number | null,
+  offlinePaidCents?: number | null
 ): PaymentSummary {
   const succeeded = payments.filter((p) => p.status === "succeeded");
   const depositCents = depositCentsFor(totalCents);
+  const offlineAmount = offlineDepositCents ?? depositCents;
   const hasType = (type: PaymentKind) => succeeded.some((p) => (p.payment_type ?? "full") === type);
   // A check deposit counts only while no online payment covers that same
   // installment: once the deposit arrives online, or the whole invoice was
@@ -115,18 +127,32 @@ export function summarizePayments(
   );
   const offlineCounts = offlineDepositPaid && !onlineDepositPaid && onlineFullCents < totalCents;
   const paidCents =
-    succeeded.reduce((sum, p) => sum + p.amount_cents, 0) + (offlineCounts ? depositCents : 0);
+    succeeded.reduce((sum, p) => sum + p.amount_cents, 0) +
+    (offlineCounts ? offlineAmount : 0) +
+    (offlinePaidCents ?? 0);
+  const depositPaid =
+    offlineCounts ||
+    onlineDepositPaid ||
+    onlineFullPaid ||
+    // A deposit is at least 30% of the invoice.
+    (succeeded.length > 0 && paidCents >= depositCents);
+  // Once received, the deposit is what actually arrived, not 30% of a total
+  // that may have changed since: the online deposit rows, else the check.
+  const onlineDepositCents = succeeded.reduce(
+    (sum, p) => sum + ((p.payment_type ?? "full") === "deposit" ? p.amount_cents : 0),
+    0
+  );
+  const receivedDepositCents = onlineDepositPaid
+    ? onlineDepositCents
+    : offlineCounts
+      ? offlineAmount
+      : depositCents;
   return {
-    depositCents,
-    balanceCents: balanceCentsFor(totalCents),
+    depositCents: depositPaid ? receivedDepositCents : depositCents,
+    balanceCents: depositPaid ? Math.max(0, totalCents - receivedDepositCents) : balanceCentsFor(totalCents),
     paidCents,
     remainingCents: Math.max(0, totalCents - paidCents),
-    depositPaid:
-      offlineCounts ||
-      onlineDepositPaid ||
-      onlineFullPaid ||
-      // A deposit is at least 30% of the invoice.
-      (succeeded.length > 0 && paidCents >= depositCents),
+    depositPaid,
     fullyPaid: paidCents >= totalCents,
     underway: payments.some((p) => p.status === "review")
       ? "review"

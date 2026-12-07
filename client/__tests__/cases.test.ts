@@ -162,7 +162,8 @@ vi.mock("@/lib/mail", () => ({
 
 // What issues or updates the case's invoice; tested in invoice.test.ts.
 const syncInvoiceQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
-vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly }));
+const syncInvoice = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly, syncInvoice }));
 vi.mock("next/cache", () => ({
   revalidatePath: vi.fn(),
 }));

@@ -44,7 +44,10 @@ vi.mock("@/lib/slotBookingEmails", () => ({
 }));
 // What issues or updates the case's invoice; tested in invoice.test.ts.
 const syncInvoiceQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
-vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly }));
+const syncInvoice = vi.hoisted(() =>
+  vi.fn<(caseId: string) => Promise<unknown>>(async () => ({ invoice: { totalCents: 170_000 } }))
+);
+vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly, syncInvoice }));
 // Expires payment pages left open; tested in invoice-payment.test.ts.
 const closeOpenPayments = vi.hoisted(() => vi.fn<(caseId: string) => Promise<"clear" | "in_flight">>(async () => "clear"));
 const closeOpenPaymentsQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));

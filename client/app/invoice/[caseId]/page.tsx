@@ -185,8 +185,15 @@ export default async function InvoicePage({
   // day to be due on.
   const paymentButtons = (placement: "toolbar" | "footer") => {
     if (invoice.status === "paid" || invoice.status === "void") return null;
-    const button = (kind: PaymentKind, label: string) => (
-      <PayInvoiceButton key={kind} caseId={caseId} amountLabel={label} kind={kind} placement={placement} />
+    const button = (kind: PaymentKind, label: string, payLabel?: string) => (
+      <PayInvoiceButton
+        key={kind}
+        caseId={caseId}
+        amountLabel={label}
+        kind={kind}
+        placement={placement}
+        label={payLabel}
+      />
     );
     if (invoice.paymentPlan === "deposit") {
       if (invoice.depositPaid) {
@@ -202,8 +209,11 @@ export default async function InvoicePage({
       );
     }
     // The pay-in-full plan is due once approved; legacy "scheduled" invoices
-    // stay due on the focus-group day, as they always were.
-    return blockFor("full") === null ? button("full", formatCents(invoice.remainingCents)) : null;
+    // stay due on the focus-group day, as they always were. A reopened paid
+    // invoice asks for the difference, not the whole new total.
+    return blockFor("full") === null
+      ? button("full", formatCents(invoice.remainingCents), invoice.paidCents > 0 ? "Pay remaining balance" : undefined)
+      : null;
   };
 
   return (
@@ -331,7 +341,7 @@ export default async function InvoicePage({
               <dl className="mt-3 space-y-2 text-sm">
                 <div className="flex items-center justify-between gap-4">
                   <dt className="text-slate-600">
-                    30% deposit
+                    {invoice.depositPaid ? "Deposit" : "30% deposit"}
                     <span className="ml-2 text-xs font-semibold text-slate-500">
                       {invoice.depositPaid ? "Received" : invoice.approved ? "Due now" : "Due when approved"}
                     </span>
@@ -340,7 +350,7 @@ export default async function InvoicePage({
                 </div>
                 <div className="flex items-center justify-between gap-4">
                   <dt className="text-slate-600">
-                    70% balance
+                    {invoice.depositPaid ? "Balance" : "70% balance"}
                     <span className="ml-2 text-xs font-semibold text-slate-500">
                       {invoice.dueAt ? `Due ${formatDeadline(invoice.dueAt)}` : "Due on focus-group day"}
                     </span>

@@ -324,11 +324,13 @@ export async function renderInvoicePdf(invoice: InvoiceView, paidWith: string | 
     let y = top + 20;
     const rows: Array<[string, string]> = [
       [
-        `30% deposit (${invoice.depositPaid ? "received" : invoice.approved ? "due now" : "due when approved"})`,
+        invoice.depositPaid
+          ? "Deposit (received)"
+          : `30% deposit (${invoice.approved ? "due now" : "due when approved"})`,
         formatCents(invoice.depositCents),
       ],
       [
-        `70% balance (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
+        `${invoice.depositPaid ? "Balance" : "70% balance"} (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
         formatCents(invoice.balanceCents),
       ],
       ["Received so far", formatCents(invoice.paidCents)],

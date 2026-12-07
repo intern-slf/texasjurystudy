@@ -41,6 +41,10 @@ export type SlotBookingRow = {
   deposit_paid_by?: string | null;
   /** Null for a check deposit; the Stripe mode an online one was paid in. */
   deposit_livemode?: boolean | null;
+  /** What the recorded deposit was for, so a price change doesn't change it. */
+  deposit_cents?: number | null;
+  /** Money received offline (by check) beyond a recorded deposit, kept when a paid case reopens (20261210). */
+  offline_paid_cents?: number | null;
 };
 
 /** open: nobody holds it. overdue: held, unpaid, and the end of its day has gone by. */

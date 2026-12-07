@@ -1,7 +1,7 @@
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { getBookingsForCases } from "@/lib/slotBookingData";
 import { getCaseDiscount } from "@/lib/caseDiscountData";
-import { caseSessionTime, type CaseSessionRow } from "@/lib/case/caseSessionTime";
+import { caseSessionTime, type CaseSessionRow, type CaseSessionTime } from "@/lib/case/caseSessionTime";
 import {
   invoiceContent,
   invoiceView,
@@ -12,8 +12,11 @@ import {
   type InvoiceView,
 } from "@/lib/invoice";
 import type { PaymentLedgerRow } from "@/lib/paymentSchedule";
+import { summarizePayments } from "@/lib/paymentSchedule";
 import { depositMarkerCounts, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 import { presenterDiscountFor } from "@/lib/presenterDiscountServer";
+import type { SlotBookingRow } from "@/lib/slotBooking";
+import type { TimeSlot } from "@/lib/requesteeTimeSlots";
 
 /**
  * Keeps a case's invoice in public.invoices (20261023_invoices.sql) and reads
@@ -27,6 +30,8 @@ export type InvoiceData = {
   invoice: InvoiceView | null;
   /** Who may see it besides an admin: the case's creator and its requestee. */
   ownerIds: string[];
+  /** This sync reopened a paid invoice because its price went up (20261210). */
+  reopened?: boolean;
 };
 
 type CaseRow = InvoiceCase & {
@@ -43,12 +48,31 @@ const INVOICE_COLUMNS =
   "id, invoice_number, case_id, issued_at, billed_to_name, billed_to_email, case_title, delivery_mode, lines, " +
   "total_cents, revised_at, voided_at";
 
+type PaymentRowForInvoice = Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> &
+  Pick<InvoicePaymentRow, "livemode">;
+
+type InvoiceInputs = {
+  theCase: CaseRow;
+  firmId: string;
+  booking: (SlotBookingRow & { slot: TimeSlot | null }) | null;
+  slot: TimeSlot | null;
+  sessionTime: CaseSessionTime | null;
+  content: ReturnType<typeof invoiceContent>;
+  payments: PaymentRowForInvoice[];
+  paidCents: number;
+  stored: InvoiceRecord | null;
+};
+
 /**
- * Brings the case's invoice up to date (issues, revises or voids it, as
- * planInvoice says) and returns it with where payment stands. Null when there
- * is no such case. Throws when a read or write fails.
+ * Everything syncInvoice and invoiceTotalWithDiscount build an invoice from,
+ * read the same way. `discountPercent` undefined means the discount kept on the
+ * case; a number or null is what a would-be code would make it. Null when there
+ * is no such case. Writes nothing; throws when a read fails.
  */
-export async function syncInvoice(caseId: string, nowMs: number = Date.now()): Promise<InvoiceData | null> {
+async function loadInvoiceInputs(
+  caseId: string,
+  discountPercent?: number | null
+): Promise<InvoiceInputs | null> {
   const { data, error } = await supabaseAdmin.from("cases").select(CASE_COLUMNS).eq("id", caseId).maybeSingle();
   if (error) throw new Error(`Couldn't read the case: ${error.message}`);
   if (!data) return null;
@@ -59,7 +83,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
   // A discount that can't be read throws, rather than revising the invoice without it.
   const [bookings, discount, { data: agreement }, { data: role }, { data: stored, error: invoiceError }, { data: paymentRows, error: paymentsError }] = await Promise.all([
     getBookingsForCases([caseId]),
-    getCaseDiscount(caseId),
+    discountPercent === undefined ? getCaseDiscount(caseId) : Promise.resolve(null),
     supabaseAdmin
       .from("confidentiality_agreements_requestee")
       .select("first_name, last_name")
@@ -68,7 +92,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     supabaseAdmin.from("roles").select("email").eq("user_id", firmId).maybeSingle(),
     supabaseAdmin.from("invoices").select(INVOICE_COLUMNS).eq("case_id", caseId).maybeSingle(),
     // Read here rather than importing invoicePaymentData, which imports this
-    // module: the succeeded rows are what freeze an invoice after a deposit.
+    // module: the succeeded rows are what the invoice credits as received.
     supabaseAdmin
       .from("invoice_payments")
       .select("amount_cents, status, payment_type, livemode")
@@ -88,23 +112,71 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
       name: agreement ? `${agreement.first_name ?? ""} ${agreement.last_name ?? ""}`.trim() || null : null,
       email: (role?.email as string | null) ?? null,
     },
-    discountPercent: discount?.percentOff ?? null,
+    discountPercent: discountPercent === undefined ? discount?.percentOff ?? null : discountPercent,
     presenterDiscountPercent: presenterDiscountFor(theCase),
   });
 
-  let record = (stored as InvoiceRecord | null) ?? null;
+  const payments = sameModeRows((paymentRows ?? []) as PaymentRowForInvoice[]);
+  // What has actually arrived, so an invoice can follow a price change without
+  // ever being revised below the money already received.
+  const paidCents = summarizePayments(
+    content.total_cents,
+    payments,
+    depositMarkerCounts(booking),
+    booking?.deposit_cents ?? null,
+    booking?.offline_paid_cents ?? null
+  ).paidCents;
+
+  return {
+    theCase,
+    firmId,
+    booking,
+    slot,
+    sessionTime,
+    content,
+    payments,
+    paidCents,
+    stored: (stored as InvoiceRecord | null) ?? null,
+  };
+}
+
+/**
+ * The invoice total a code would leave, and the money already received, without
+ * writing anything. For the promo actions: a code that would take the invoice
+ * below what has been paid is refused. Null when there is no such case.
+ */
+export async function invoiceTotalWithDiscount(
+  caseId: string,
+  percentOff: number | null
+): Promise<{ totalCents: number; paidCents: number } | null> {
+  const inputs = await loadInvoiceInputs(caseId, percentOff);
+  if (!inputs) return null;
+  return { totalCents: inputs.content.total_cents, paidCents: inputs.paidCents };
+}
+
+/**
+ * Brings the case's invoice up to date (issues, revises or voids it, as
+ * planInvoice says) and returns it with where payment stands. Null when there
+ * is no such case. Throws when a read or write fails.
+ */
+export async function syncInvoice(
+  caseId: string,
+  nowMs: number = Date.now(),
+  { allowReopen = false }: { allowReopen?: boolean } = {}
+): Promise<InvoiceData | null> {
+  const inputs = await loadInvoiceInputs(caseId);
+  if (!inputs) return null;
+  const { theCase, firmId, booking, slot, sessionTime, content, payments, paidCents } = inputs;
+
+  let record = inputs.stored;
   const nowIso = new Date(nowMs).toISOString();
-
-  const payments = sameModeRows(
-    (paymentRows ?? []) as (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> &
-      Pick<InvoicePaymentRow, "livemode">)[]
-  );
-  // A sandbox payment never freezes a live invoice, nor a live one a sandbox's.
-  const paymentMade =
-    depositMarkerCounts(booking) || payments.some((p) => p.status === "succeeded");
   const approved = theCase.admin_status === "approved" || theCase.admin_status === "submitted";
+  let reopened = false;
+  // The booking the returned view reads: a reopen clears paid_at and keeps the
+  // offline money, so it is no longer the one that was read.
+  let viewBooking = booking;
 
-  switch (planInvoice({ record, content, theCase, booking, paymentMade })) {
+  switch (planInvoice({ record, content, theCase, booking, paidCents, allowReopen })) {
     case "issue": {
       const { data: issued, error: issueError } = await supabaseAdmin
         .rpc("issue_invoice", {
@@ -127,6 +199,28 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     case "revise":
       record = await updateInvoice(record!.id, { ...content, revised_at: nowIso, voided_at: null });
       break;
+    case "reopen": {
+      // paid_at freezes the stored invoice at exactly what was paid in full.
+      // What no online payment row or recorded check deposit explains was paid
+      // offline (by check); keep it as a credit before clearing paid_at.
+      const onlineCents = payments
+        .filter((p) => p.status === "succeeded")
+        .reduce((sum, p) => sum + p.amount_cents, 0);
+      const checkDepositCents =
+        booking!.deposit_paid_by != null && booking!.deposit_paid_at ? (booking!.deposit_cents ?? 0) : 0;
+      const offline = Math.max(0, record!.total_cents - onlineCents - checkDepositCents);
+      const offlinePaidCents = offline > 0 ? offline : booking!.offline_paid_cents ?? null;
+      const { error: reopenError } = await supabaseAdmin
+        .from("requestee_slot_bookings")
+        .update({ paid_at: null, paid_by: null, offline_paid_cents: offlinePaidCents, updated_at: nowIso })
+        .eq("case_id", caseId)
+        .eq("paid_at", booking!.paid_at);
+      if (reopenError) throw new Error(`Couldn't reopen the paid invoice: ${reopenError.message}`);
+      viewBooking = { ...booking!, paid_at: null, offline_paid_cents: offlinePaidCents };
+      record = await updateInvoice(record!.id, { ...content, revised_at: nowIso, voided_at: null });
+      reopened = true;
+      break;
+    }
     case "void":
       record = await updateInvoice(record!.id, { voided_at: nowIso });
       break;
@@ -136,7 +230,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     invoice: record
       ? invoiceView({
           record,
-          booking,
+          booking: viewBooking,
           slot,
           sessionTime,
           nowMs,
@@ -146,6 +240,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
         })
       : null,
     ownerIds: [theCase.user_id, theCase.requestee_id].filter((id): id is string => !!id),
+    ...(reopened ? { reopened: true } : {}),
   };
 }
 

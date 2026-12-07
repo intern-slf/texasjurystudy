@@ -21,11 +21,19 @@ const CHECKOUT_ORIGIN = "https://checkout.stripe.com";
  * message put into it is announced. Pointing at or focusing the button opens a
  * connection to Stripe early, so the hand-off is quicker.
  */
+/** What each button pays, so a firm on the 30/70 plan can tell them apart. */
+const PAY_LABEL: Record<PaymentKind, string> = {
+  deposit: "Pay deposit (30%)",
+  balance: "Pay balance",
+  full: "Pay in full",
+};
+
 export default function PayInvoiceButton({
   caseId,
   amountLabel,
   kind = "full",
   placement = "toolbar",
+  label,
 }: {
   caseId: string;
   amountLabel: string;
@@ -33,6 +41,8 @@ export default function PayInvoiceButton({
   kind?: PaymentKind;
   /** toolbar: small, at the top right. footer: larger, centered under the invoice. */
   placement?: "toolbar" | "footer";
+  /** Replaces the usual "Pay in full" / "Pay balance" wording when given. */
+  label?: string;
 }) {
   const footer = placement === "footer";
   const [pending, startTransition] = useTransition();
@@ -80,7 +90,7 @@ export default function PayInvoiceButton({
         onFocus={warmUp}
       >
         <CreditCard className="h-4 w-4" aria-hidden="true" />
-        {busy ? "Opening secure checkout…" : `Pay ${amountLabel} online`}
+        {busy ? "Opening secure checkout…" : `${label ?? PAY_LABEL[kind]} — ${amountLabel}`}
       </Button>
     </div>
   );
