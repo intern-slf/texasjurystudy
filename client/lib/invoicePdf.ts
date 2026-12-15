@@ -1,14 +1,13 @@
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage, type RGB } from "pdf-lib";
 import {
   INVOICE_STATUS_LABEL,
-  invoiceAmountDueNow,
   invoiceCheckPayable,
   invoiceFooterNote,
-  invoiceTotalLabel,
+  invoiceSummary,
   type InvoiceStatus,
   type InvoiceView,
+  type PaymentReceipt,
 } from "@/lib/invoice";
-import type { InvoiceReceipt } from "@/lib/invoicePayment";
 import { formatCents } from "@/lib/receipt-pricing";
 import { formatDeadline } from "@/lib/slotBooking";
 import { formatCentralDate } from "@/lib/timezone";
@@ -67,6 +66,10 @@ const STAR =
 
 export function invoicePdfFileName(invoice: Pick<InvoiceView, "number">): string {
   return `Invoice ${invoice.number} - ${LEGAL_ENTITY}.pdf`.replace(/[^\x20-\x7E]/g, "");
+}
+
+export function receiptPdfFileName(receipt: Pick<PaymentReceipt, "number">): string {
+  return `Receipt ${receipt.number} - ${LEGAL_ENTITY}.pdf`.replace(/[^\x20-\x7E]/g, "");
 }
 
 type Fonts = { regular: PDFFont; bold: PDFFont; serifBold: PDFFont };
@@ -189,19 +192,13 @@ class Pen {
   }
 }
 
-/**
- * `paidWith`: how a paid invoice was paid ("Visa ending in 4242"), from lib/invoicePayment.ts's invoicePaidWith.
- * `receipts`: its separate payments, from invoiceReceipts there.
- */
-export async function renderInvoicePdf(
-  invoice: InvoiceView,
-  paidWith: string | null = null,
-  receipts: InvoiceReceipt[] = []
-): Promise<Uint8Array> {
+/** A new document, its fonts, and the navy band across the top of its first page. */
+async function startDocument(heading: "INVOICE" | "RECEIPT", number: string, subject: string) {
+  const title = `${heading === "INVOICE" ? "Invoice" : "Receipt"} ${number}`;
   const doc = await PDFDocument.create();
-  doc.setTitle(`Invoice ${invoice.number} - ${LEGAL_ENTITY}`, { showInWindowTitleBar: true });
+  doc.setTitle(`${title} - ${LEGAL_ENTITY}`, { showInWindowTitleBar: true });
   doc.setAuthor(LEGAL_ENTITY);
-  doc.setSubject(`Invoice ${invoice.number}: ${invoice.caseTitle}`);
+  doc.setSubject(`${title}: ${subject}`);
   doc.setCreator(LEGAL_ENTITY);
   doc.setProducer(LEGAL_ENTITY);
 
@@ -210,33 +207,104 @@ export async function renderInvoicePdf(
     bold: await doc.embedFont(StandardFonts.HelveticaBold),
     serifBold: await doc.embedFont(StandardFonts.TimesRomanBold),
   };
-  const { regular, bold } = fonts;
-
-  let pen = new Pen(doc.addPage([PAGE_W, PAGE_H]), fonts);
-  const paid = invoice.status === "paid";
-  const voided = invoice.status === "void";
-
-  /* BAND */
+  const pen = new Pen(doc.addPage([PAGE_W, PAGE_H]), fonts);
   const bandHeight = MAILING_ADDRESS ? 150 : 128;
   pen.rect(0, 0, PAGE_W, bandHeight, C.navy);
   pen.rect(MARGIN, 36, 145, 60, C.white, 6);
   pen.logo(MARGIN + 8, 44, 44);
   if (MAILING_ADDRESS) pen.text(MAILING_ADDRESS, MARGIN, 118, { size: 10, color: C.navy200 });
-  pen.text("INVOICE", RIGHT, 76, { size: 30, font: bold, color: C.white, align: "right", spacing: 3.6 });
+  pen.text(heading, RIGHT, 76, { size: 30, font: fonts.bold, color: C.white, align: "right", spacing: 3.6 });
+  return { doc, fonts, pen, bandHeight };
+}
+
+/** A label and who it names, top left. Returns the baseline after it. */
+function party(pen: Pen, label: string, who: InvoiceView["billedTo"], top: number): number {
+  const { bold } = pen.fonts;
+  pen.text(label, MARGIN, top, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
+  let y = top + 18;
+  for (const l of wrap(bold, who.name, 14, 280)) {
+    pen.text(l, MARGIN, y, { size: 14, font: bold });
+    y += 17;
+  }
+  if (who.email && who.email !== who.name) {
+    pen.text(who.email, MARGIN, y, { size: 10, color: C.slate600 });
+    y += 14;
+  }
+  return y;
+}
+
+function footer(pen: Pen, note: string) {
+  const { regular } = pen.fonts;
+  pen.line(MARGIN, RIGHT, FOOTER_TOP, C.slate200);
+  let foot = FOOTER_TOP + 18;
+  for (const l of wrap(regular, note, 10, RIGHT - MARGIN)) {
+    pen.text(l, MARGIN, foot, { size: 10, color: C.slate700 });
+    foot += 14;
+  }
+  pen.text([LEGAL_ENTITY, SUPPORT_EMAIL, SITE_HOST].filter(Boolean).join("   ·   "), MARGIN, foot + 2, {
+    size: 8.5,
+    color: C.slate500,
+  });
+}
+
+/** The receipt for one payment on an invoice. */
+export async function renderReceiptPdf(invoice: InvoiceView, receipt: PaymentReceipt): Promise<Uint8Array> {
+  const { doc, fonts, pen, bandHeight } = await startDocument("RECEIPT", receipt.number, invoice.caseTitle);
+  const { regular, bold } = fonts;
+  const date = formatCentralDate(receipt.paidAt) ?? "—";
+
+  let top = bandHeight + 40;
+  const left = party(pen, "RECEIVED FROM", invoice.billedTo, top);
+  let right = top;
+  for (const l of [`Receipt # ${receipt.number}`, `Invoice # ${invoice.number}`, `Paid ${date}`]) {
+    pen.text(l, RIGHT, right, { size: 10, color: C.slate600, align: "right" });
+    right += 15;
+  }
+  top = Math.max(left, right) + 10;
+  pen.rect(MARGIN, top, RIGHT - MARGIN, 2, C.gold);
+  top += 30;
+
+  const rows: Array<[string, string]> = [
+    ["For", invoice.caseTitle],
+    ["Payment", receipt.label],
+    ["Paid with", receipt.method ?? "—"],
+    ["Date received", date],
+    ["Invoice total", formatCents(invoice.totalCents)],
+  ];
+  for (const [label, value] of rows) {
+    pen.text(label, MARGIN, top, { size: 10, color: C.slate600 });
+    for (const l of wrap(regular, value, 10, 340)) {
+      pen.text(l, RIGHT, top, { size: 10, font: bold, color: C.slate800, align: "right" });
+      top += 14;
+    }
+    pen.line(MARGIN, RIGHT, top - 4, C.slate200);
+    top += 14;
+  }
+
+  top += 6;
+  pen.rect(MARGIN, top, RIGHT - MARGIN, 56, C.navy50, 10);
+  pen.text("Amount received", MARGIN + 22, top + 32, { size: 12, font: bold, color: C.navy });
+  pen.text(formatCents(receipt.amountCents), RIGHT - 22, top + 36, { size: 22, font: bold, color: C.navy, align: "right" });
+  top += 80;
+  pen.text("Balance due after this payment", MARGIN, top, { size: 10, color: C.slate600 });
+  pen.text(formatCents(receipt.balanceAfterCents), RIGHT, top, { size: 10, font: bold, color: C.slate800, align: "right" });
+
+  footer(pen, `Thank you for your payment. Questions? Email ${SUPPORT_EMAIL}.`);
+  return doc.save();
+}
+
+export async function renderInvoicePdf(invoice: InvoiceView): Promise<Uint8Array> {
+  const started = await startDocument("INVOICE", invoice.number, invoice.caseTitle);
+  const { doc, fonts, bandHeight } = started;
+  let pen = started.pen;
+  const { regular, bold } = fonts;
+
+  const paid = invoice.status === "paid";
+  const voided = invoice.status === "void";
 
   /* BILLED TO + STATUS */
   let top = bandHeight + 40;
-  let left = top;
-  pen.text("BILLED TO", MARGIN, left, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
-  left += 18;
-  for (const l of wrap(bold, invoice.billedTo.name, 14, 280)) {
-    pen.text(l, MARGIN, left, { size: 14, font: bold });
-    left += 17;
-  }
-  if (invoice.billedTo.email && invoice.billedTo.email !== invoice.billedTo.name) {
-    pen.text(invoice.billedTo.email, MARGIN, left, { size: 10, color: C.slate600 });
-    left += 14;
-  }
+  const left = party(pen, "BILLED TO", invoice.billedTo, top);
 
   const pill = PILL[invoice.status];
   const label = INVOICE_STATUS_LABEL[invoice.status].toUpperCase();
@@ -251,10 +319,6 @@ export async function renderInvoicePdf(
   right += 15;
   if (paid && invoice.paidAt) {
     pen.text(`Paid ${formatCentralDate(invoice.paidAt) ?? "—"}`, RIGHT, right, { size: 10, color: C.slate600, align: "right" });
-    right += 15;
-  }
-  if (paid && paidWith) {
-    pen.text(paidWith, RIGHT, right, { size: 10, color: C.slate600, align: "right" });
     right += 15;
   }
   if (!paid) {
@@ -315,73 +379,72 @@ export async function renderInvoicePdf(
     pen.line(MARGIN, RIGHT, top, C.slate200);
   }
 
-  /* PAYMENT SCHEDULE (or, once paid, the payments received), then the total and where to mail a check, kept together. */
+  /* TOTAL, EACH PAYMENT, TOTAL PAID, BALANCE DUE, then the schedule and where to mail a check. */
+  const summary = invoiceSummary(invoice);
   const checks = invoiceCheckPayable(invoice);
   const checksHeight = checks ? 30 + 17 + checks.addressLines.length * 14 : 0;
-  const schedule =
-    invoice.paymentPlan === "deposit" && invoice.status !== "paid" && invoice.status !== "void";
-  const scheduleRows = schedule ? 4 : receipts.length;
-  const scheduleHeight = scheduleRows ? 24 + scheduleRows * 18 + 16 : 0;
-  if (top + 24 + scheduleHeight + 56 + checksHeight > FOOTER_TOP - 16) {
+  const schedule = invoice.paymentPlan === "deposit" && !paid && !voided;
+  const summaryHeight = 24 + 20 + invoice.receipts.length * 30 + 24;
+  const scheduleHeight = schedule ? 30 + 20 + 18 : 0;
+  if (top + summaryHeight + 56 + scheduleHeight + checksHeight > FOOTER_TOP - 16) {
     pen = new Pen(doc.addPage([PAGE_W, PAGE_H]), fonts);
     top = MARGIN;
   }
   top += 24;
-  if (scheduleRows) {
-    pen.text(schedule ? "PAYMENT SCHEDULE" : "PAYMENTS RECEIVED", MARGIN, top, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
-    let y = top + 20;
-    const rows: Array<[string, string]> = !schedule
-      ? receipts.map((r) => [r.detail ? `${r.label} (${r.detail})` : r.label, formatCents(r.amountCents)])
-      : [
-          [
-            `30% deposit (${invoice.depositPaid ? "received" : invoice.approved ? "due now" : "due when approved"})`,
-            formatCents(invoice.depositCents),
-          ],
-          [
-            `70% balance (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
-            formatCents(invoice.balanceCents),
-          ],
-          ["Received so far", formatCents(invoice.paidCents)],
-          ["Remaining balance", formatCents(invoice.remainingCents)],
-        ];
-    for (const [label, value] of rows) {
-      pen.text(label, MARGIN, y, { size: 10, color: C.slate700 });
-      pen.text(value, RIGHT, y, { size: 10, font: bold, color: C.slate800, align: "right" });
-      y += 18;
-    }
-    top = y - 18 + 16;
-  }
-  const partlyPaid = schedule && !paid && (invoice.depositPaid || invoice.paidCents > 0);
-  const depositDueNow = schedule && !paid && invoice.approved && !invoice.depositPaid && invoice.paidCents === 0;
-  const amountDueNow = invoiceAmountDueNow(invoice);
-  pen.rect(MARGIN, top, RIGHT - MARGIN, 56, C.navy50, 10);
-  pen.text(
-    depositDueNow ? "30% deposit due now" : partlyPaid ? "Remaining balance" : invoiceTotalLabel(invoice),
-    MARGIN + 22,
-    top + 32,
-    {
-      size: 12,
-      font: bold,
-      color: C.navy,
-    }
-  );
-  const total = formatCents(amountDueNow);
-  if (amountDueNow !== invoice.totalCents) {
-    pen.text(`Invoice total ${formatCents(invoice.totalCents)}`, RIGHT - 22, top + 14, {
-      size: 9,
-      color: C.navy,
-      align: "right",
-      opacity: 0.75,
+  const amountRow = (label: string, value: string) => {
+    pen.text(label, MARGIN, top, { size: 10.5, font: bold });
+    return pen.text(value, RIGHT, top, { size: 10.5, font: bold, align: "right" });
+  };
+  const totalWidth = amountRow("Invoice total", formatCents(invoice.totalCents));
+  if (voided) pen.line(RIGHT - totalWidth, RIGHT, top - 4, C.slate900);
+  top += 20;
+  for (const r of invoice.receipts) {
+    pen.text(r.label, MARGIN, top, { size: 10, color: C.slate800 });
+    pen.text(`-${formatCents(r.amountCents)}`, RIGHT, top, { size: 10, font: bold, color: C.slate800, align: "right" });
+    pen.text([formatCentralDate(r.paidAt), r.method, `Receipt ${r.number}`].filter(Boolean).join(" · "), MARGIN, top + 12, {
+      size: 8.5,
+      color: C.slate500,
     });
+    top += 30;
   }
-  const totalWidth = pen.text(total, RIGHT - 22, top + 36, {
+  pen.line(MARGIN, RIGHT, top - 12, C.slate200);
+  top += 4;
+  amountRow("Total paid", formatCents(summary.paidCents));
+  top += 20;
+
+  pen.rect(MARGIN, top, RIGHT - MARGIN, 56, C.navy50, 10);
+  pen.text(summary.due.label, MARGIN + 22, top + 32, { size: 12, font: bold, color: C.navy });
+  if (summary.due.note) {
+    pen.text(summary.due.note, RIGHT - 22, top + 14, { size: 9, color: C.navy, align: "right", opacity: 0.75 });
+  }
+  pen.text(formatCents(summary.due.amountCents), RIGHT - 22, top + 36, {
     size: 22,
     font: bold,
     color: C.navy,
     align: "right",
-    opacity: voided ? 0.6 : undefined,
   });
-  if (voided) pen.line(RIGHT - 22 - totalWidth, RIGHT - 22, top + 29, C.navy, 1.5);
+
+  if (schedule) {
+    top += 56 + 30;
+    pen.text("PAYMENT SCHEDULE", MARGIN, top, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
+    const rows: Array<[string, string]> = [
+      [
+        `30% deposit (${invoice.depositPaid ? "received" : invoice.approved ? "due now" : "due when approved"})`,
+        formatCents(invoice.depositCents),
+      ],
+      [
+        `70% balance (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
+        formatCents(invoice.balanceCents),
+      ],
+    ];
+    top += 20;
+    for (const [label, value] of rows) {
+      pen.text(label, MARGIN, top, { size: 10, color: C.slate700 });
+      pen.text(value, RIGHT, top, { size: 10, font: bold, color: C.slate800, align: "right" });
+      top += 18;
+    }
+    top -= 56 + 18; // where the box would start, for the check details below
+  }
 
   if (checks) {
     let y = top + 56 + 30;
@@ -391,16 +454,7 @@ export async function renderInvoicePdf(
   }
 
   /* FOOTER, on the last page */
-  pen.line(MARGIN, RIGHT, FOOTER_TOP, C.slate200);
-  let foot = FOOTER_TOP + 18;
-  for (const l of wrap(regular, invoiceFooterNote(invoice), 10, RIGHT - MARGIN)) {
-    pen.text(l, MARGIN, foot, { size: 10, color: C.slate700 });
-    foot += 14;
-  }
-  pen.text([LEGAL_ENTITY, SUPPORT_EMAIL, SITE_HOST].filter(Boolean).join("   ·   "), MARGIN, foot + 2, {
-    size: 8.5,
-    color: C.slate500,
-  });
+  footer(pen, invoiceFooterNote(invoice));
 
   return doc.save();
 }

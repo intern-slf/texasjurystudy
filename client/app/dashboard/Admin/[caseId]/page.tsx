@@ -11,6 +11,7 @@ import { baseRatePerHourCents, formatCents } from "@/lib/receipt-pricing";
 import CaseLineagePanel from "@/components/CaseLineagePanel";
 import CaseSessionsPanel from "@/components/CaseSessionsPanel";
 import CaseBookingPanel from "@/components/CaseBookingPanel";
+import CasePaymentsPanel from "@/components/CasePaymentsPanel";
 import BackButton from "@/components/BackButton";
 import EmailInvoiceButton from "@/components/EmailInvoiceButton";
 import { isInvoiceable } from "@/lib/invoice";
@@ -467,6 +468,9 @@ export default async function AdminCaseDetailPage({
           />
         </ReceiptPricingPreview>
       </section>
+
+      {/* PAYMENTS: the invoice total, each payment, the balance due */}
+      {invoiceable && <CasePaymentsPanel caseId={caseInfo.id} />}
 
       {/* PARTICIPANT FILTERS */}
       <section className="bg-white p-5 rounded-xl border shadow-sm sm:p-8">

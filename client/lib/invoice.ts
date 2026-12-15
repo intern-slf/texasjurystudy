@@ -19,7 +19,7 @@ import {
   type PaymentLedgerRow,
   type PaymentPlan,
 } from "@/lib/paymentSchedule";
-import { depositMarkerCounts, sameModeRows } from "@/lib/invoicePayment";
+import { depositMarkerCounts, paymentMethodLabel, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 
 /**
  * The invoice a law firm gets for a case (app/invoice/[caseId]), kept in
@@ -116,7 +116,33 @@ export type InvoiceView = {
   remainingCents: number;
   /** A bank payment clearing, or a payment held for review. */
   underway: "processing" | "review" | null;
+  /** Every payment received, oldest first. Each has its own receipt. */
+  receipts: PaymentReceipt[];
 };
+
+/**
+ * A payment received on an invoice, and the receipt for it. Our standard: one
+ * invoice per case for the whole amount, every payment listed against it, and
+ * a numbered receipt for each.
+ */
+export type PaymentReceipt = {
+  /** The invoice's number and the payment's place on it: "INV-2026-0026-1". */
+  number: string;
+  /** "30% deposit", "70% balance", "Payment in full". */
+  label: string;
+  paidAt: string | null;
+  /** "Visa ending in 9668"; for money an admin recorded, who recorded it. */
+  method: string | null;
+  amountCents: number;
+  /** What was left to pay on the invoice after this payment. */
+  balanceAfterCents: number;
+  /** Its invoice_payments row; null for money an admin recorded. */
+  paymentId: string | null;
+};
+
+type ViewPaymentRow = Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> & { livemode: boolean } & Partial<
+    Pick<InvoicePaymentRow, "id" | "succeeded_at" | "method_type" | "method_brand" | "method_last4">
+  >;
 
 type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
   /** A deposit paid by check, recorded by an admin. */
@@ -134,33 +160,110 @@ export const INVOICE_STATUS_LABEL: Record<InvoiceStatus, string> = {
   void: "Void",
 };
 
-/** What the total is called, by where payment stands. Shared by the page and the PDF. */
-export function invoiceTotalLabel(
-  invoice: Pick<InvoiceView, "status"> & Partial<Pick<InvoiceView, "depositPaid" | "paidCents">>
-): string {
-  if (invoice.status === "paid") return "Total paid";
-  if (invoice.status === "void") return "Total (void)";
-  if (invoice.depositPaid || (invoice.paidCents ?? 0) > 0) return "Invoice total";
-  return "Amount due";
+/** What's left to pay: nothing once paid or void. */
+export function invoiceBalanceDue(invoice: Pick<InvoiceView, "status" | "remainingCents">): number {
+  return invoice.status === "paid" || invoice.status === "void" ? 0 : invoice.remainingCents;
 }
 
 /**
- * The amount the invoice asks for now: the deposit on the 30/70 plan before it
- * has arrived, the remaining balance after a payment, or the whole invoice.
- * Shared by the page, the email and the PDF so they all ask for the same money.
+ * The figures under the invoice's rows, in the order the page, the PDF and the
+ * email all show them: the invoice total, each payment (invoice.receipts), the
+ * total paid, then `due`, the highlighted box. That is the balance due, except
+ * while a 30% deposit is what's being asked for: then it's the deposit, with
+ * the whole balance noted beside it.
  */
-export function invoiceAmountDueNow(
+export function invoiceSummary(
   invoice: Pick<
     InvoiceView,
-    "status" | "approved" | "paymentPlan" | "totalCents" | "depositCents" | "depositPaid" | "paidCents" | "remainingCents"
+    "status" | "approved" | "paymentPlan" | "totalCents" | "depositCents" | "depositPaid" | "paidCents" | "remainingCents" | "receipts"
   >
-): number {
-  if (invoice.status === "paid" || invoice.status === "void") return invoice.totalCents;
-  if (invoice.paymentPlan === "deposit") {
-    if (invoice.depositPaid || invoice.paidCents > 0) return invoice.remainingCents;
-    if (invoice.approved) return invoice.depositCents;
+): { paidCents: number; due: { label: string; amountCents: number; note: string | null } } {
+  const paidCents = invoice.receipts.reduce((sum, r) => sum + r.amountCents, 0);
+  const balance = invoiceBalanceDue(invoice);
+  if (invoice.status === "void") return { paidCents, due: { label: "Balance due (void)", amountCents: 0, note: null } };
+  const depositDueNow =
+    invoice.status !== "paid" &&
+    invoice.paymentPlan === "deposit" &&
+    invoice.approved &&
+    !invoice.depositPaid &&
+    invoice.paidCents === 0;
+  return {
+    paidCents,
+    due: depositDueNow
+      ? { label: "30% deposit due now", amountCents: invoice.depositCents, note: `Balance due ${formatCents(balance)}` }
+      : { label: "Balance due", amountCents: balance, note: null },
+  };
+}
+
+/** Every payment received on the invoice, as receipts. The amounts add up to what has been received. */
+function paymentReceipts({
+  record,
+  booking,
+  payments,
+  depositCents,
+  balanceCents,
+  paidCents,
+}: {
+  record: InvoiceRecord;
+  booking: Booking | null;
+  /** This Stripe mode's rows. */
+  payments: ViewPaymentRow[];
+  depositCents: number;
+  balanceCents: number;
+  /** Payment rows and a check deposit, from summarizePayments. */
+  paidCents: number;
+}): PaymentReceipt[] {
+  const total = record.total_cents;
+  const received = payments
+    .filter((p) => p.status === "succeeded")
+    .map((p) => ({
+      kind: p.payment_type ?? "full",
+      paidAt: p.succeeded_at ?? null,
+      method: paymentMethodLabel({
+        method_type: p.method_type ?? null,
+        method_brand: p.method_brand ?? null,
+        method_last4: p.method_last4 ?? null,
+      }),
+      amountCents: p.amount_cents,
+      paymentId: p.id ?? null,
+    }));
+  const sum = () => received.reduce((cents, r) => cents + r.amountCents, 0);
+  // Money with no payment row: a check deposit an admin recorded, then
+  // whatever an admin's "Mark paid" covered.
+  const byAdmin = { method: `Recorded by ${LEGAL_ENTITY}`, paymentId: null };
+  const checkDeposit = paidCents - sum();
+  if (checkDeposit > 0) {
+    received.push({ ...byAdmin, kind: "deposit", paidAt: booking?.deposit_paid_at ?? null, amountCents: checkDeposit });
   }
-  return invoice.totalCents;
+  const markedPaid = booking?.paid_at ? total - sum() : 0;
+  if (markedPaid > 0) {
+    received.push({
+      ...byAdmin,
+      kind: markedPaid === total ? "full" : "balance",
+      paidAt: booking!.paid_at,
+      amountCents: markedPaid,
+    });
+  }
+
+  const at = (iso: string | null) => (iso ? Date.parse(iso) : Number.MAX_SAFE_INTEGER);
+  received.sort((a, b) => at(a.paidAt) - at(b.paidAt));
+  let balance = total;
+  return received.map(({ kind, ...r }, i) => {
+    balance = Math.max(0, balance - r.amountCents);
+    const label =
+      kind === "deposit"
+        ? r.amountCents === depositCents
+          ? "30% deposit"
+          : "Deposit"
+        : kind === "balance"
+          ? r.amountCents === balanceCents
+            ? "70% balance"
+            : "Balance"
+          : r.amountCents === total
+            ? "Payment in full"
+            : "Payment";
+    return { ...r, number: `${record.invoice_number}-${i + 1}`, label, balanceAfterCents: balance };
+  });
 }
 
 /** The line at the foot of the invoice: where payment stands, and who to ask. Shared by the page and the PDF. */
@@ -404,15 +507,14 @@ export function invoiceView({
   nowMs: number;
   paymentPlan?: PaymentPlan;
   approved?: boolean;
-  payments?: (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> & {
-    livemode: boolean;
-  })[];
+  payments?: ViewPaymentRow[];
 }): InvoiceView {
   const paidAt = booking?.paid_at ?? null;
   const due = !paidAt && !record.voided_at ? paymentDueAt({ slot, sessionDate: sessionTime?.sessionDate }) : null;
   // Only rows from this deployment's Stripe mode count: a sandbox payment
   // never pays a live invoice, nor a live one a sandbox's.
-  const summary = summarizePayments(record.total_cents, sameModeRows(payments), depositMarkerCounts(booking));
+  const modeRows = sameModeRows(payments);
+  const summary = summarizePayments(record.total_cents, modeRows, depositMarkerCounts(booking));
 
   let status: InvoiceStatus;
   if (paidAt) status = "paid";
@@ -437,5 +539,13 @@ export function invoiceView({
     depositPaid: summary.depositPaid,
     remainingCents: summary.remainingCents,
     underway: summary.underway,
+    receipts: paymentReceipts({
+      record,
+      booking,
+      payments: modeRows,
+      depositCents: summary.depositCents,
+      balanceCents: summary.balanceCents,
+      paidCents: summary.paidCents,
+    }),
   };
 }

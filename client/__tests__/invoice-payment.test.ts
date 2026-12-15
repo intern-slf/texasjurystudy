@@ -3,8 +3,6 @@ import { FakeDb } from "./helpers/fakeSupabase";
 import {
   canMoveTo,
   checkoutEventOutcome,
-  invoicePaidWith,
-  invoiceReceipts,
   onlinePaymentBlock,
   paymentMethodLabel,
   settleOutcome,
@@ -141,7 +139,9 @@ function charged(details: Record<string, unknown>) {
 
 /** Every email sent, in order. */
 function sentMail() {
-  return (mocks.sendEmail.mock.calls as unknown as [{ to: string; subject: string; html: string }][]).map(([m]) => m);
+  return (mocks.sendEmail.mock.calls as unknown as [
+    { to: string; subject: string; html: string; attachments?: { filename: string; contentBase64: string }[] },
+  ][]).map(([m]) => m);
 }
 const firmMail = () => sentMail().filter((m) => m.to === "jane@firm.com");
 
@@ -365,45 +365,6 @@ describe("paymentMethodLabel", () => {
   it("says nothing when it doesn't know", () => {
     expect(paymentMethodLabel(method(null))).toBeNull();
     expect(paymentMethodLabel(method("link"))).toBe("Link");
-  });
-
-  it("takes the payment that succeeded", () => {
-    expect(
-      invoicePaidWith([
-        { status: "expired", ...method("card", "mastercard", "4444") },
-        { status: "succeeded", ...method("card", "visa", "4242") },
-      ])
-    ).toBe("Visa ending in 4242");
-    expect(invoicePaidWith([{ status: "processing", ...method("us_bank_account", "BANK", "6789") }])).toBeNull();
-    expect(invoicePaidWith(null)).toBeNull();
-  });
-});
-
-describe("invoiceReceipts", () => {
-  const paidInvoice = { status: "paid" as const, totalCents: 42500, balanceCents: 29750 };
-  const card = { method_type: "card", method_brand: "visa", method_last4: "9668" };
-  const deposit = { status: "succeeded" as const, payment_type: "deposit" as const, amount_cents: 12750, succeeded_at: "2026-12-15T22:35:44Z", ...card };
-  const balance = { status: "succeeded" as const, payment_type: "balance" as const, amount_cents: 29750, succeeded_at: "2026-12-15T22:38:14Z", ...card };
-
-  it("lists the 30% and the 70% as they were paid, oldest first", () => {
-    expect(invoiceReceipts(paidInvoice, [balance, deposit, { ...deposit, status: "expired" }])).toEqual([
-      { label: "30% deposit", detail: "Dec 15, 2026 · Visa ending in 9668", amountCents: 12750 },
-      { label: "70% balance", detail: "Dec 15, 2026 · Visa ending in 9668", amountCents: 29750 },
-    ]);
-  });
-
-  it("adds money with no online payment, so the lines make the total", () => {
-    expect(invoiceReceipts(paidInvoice, [balance])).toEqual([
-      expect.objectContaining({ label: "70% balance", amountCents: 29750 }),
-      { label: "Other payment received", detail: null, amountCents: 12750 },
-    ]);
-  });
-
-  it("is empty for one payment, an unpaid invoice, or payments that couldn't be read", () => {
-    expect(invoiceReceipts(paidInvoice, [{ ...deposit, payment_type: "full", amount_cents: 42500 }])).toEqual([]);
-    expect(invoiceReceipts({ ...paidInvoice, status: "unpaid" }, [deposit, balance])).toEqual([]);
-    expect(invoiceReceipts(paidInvoice, [])).toEqual([]);
-    expect(invoiceReceipts(paidInvoice, null)).toEqual([]);
   });
 });
 
@@ -667,6 +628,43 @@ describe("applyCheckoutEvent", () => {
     expect(mail.html).toContain("Visa ending in 4242");
     expect(mail.html).toContain("Nov 19, 2026");
     expect(mail.html).toContain(`https://app.example.com/invoice/${CASE_ID}`);
+  });
+
+  it("attaches the payment's receipt to the firm's confirmation", async () => {
+    db.reset({ invoice_payments: [payment()], requestee_slot_bookings: [] });
+    const paid = invoiceData();
+    const receipt = {
+      number: "INV-2026-0007-1",
+      label: "Payment in full",
+      paidAt: "2026-11-19T12:00:00.000Z",
+      method: "Visa ending in 4242",
+      amountCents: 150000,
+      balanceAfterCents: 0,
+      paymentId: "pay-1",
+    };
+    // Read to settle the payment, to mark the case paid, then for the receipt.
+    mocks.syncInvoice
+      .mockResolvedValueOnce(invoiceData())
+      .mockResolvedValueOnce(invoiceData())
+      .mockResolvedValueOnce({ ...paid, invoice: { ...paid.invoice, receipts: [receipt] } });
+
+    await apply("checkout.session.completed", { payment_status: "paid", payment_intent: "pi_1" });
+    const mail = firmMail()[0];
+    expect(mail.html).toContain("INV-2026-0007-1");
+    expect(mail.html).toContain("Your receipt is attached");
+    expect(mail.attachments).toHaveLength(1);
+    expect(mail.attachments![0].filename).toBe("Receipt INV-2026-0007-1 - Texas Jury Study.pdf");
+    expect(Buffer.from(mail.attachments![0].contentBase64, "base64").toString("latin1")).toMatch(/^%PDF/);
+  });
+
+  it("still confirms the payment when its receipt can't be made", async () => {
+    db.reset({ invoice_payments: [payment()], requestee_slot_bookings: [] });
+    mocks.syncInvoice.mockResolvedValueOnce(invoiceData()).mockRejectedValue(new Error("db down"));
+
+    await apply("checkout.session.completed", { payment_status: "paid" });
+    expect(firmMail()).toHaveLength(1);
+    expect(firmMail()[0].attachments).toBeUndefined();
+    expect(firmMail()[0].html).not.toContain("receipt is attached");
   });
 
   it("confirms a deposit to the firm with the balance left, marked as a test in the sandbox", async () => {
