@@ -6,10 +6,9 @@ import { createClient } from "@/lib/supabase/server";
 import { syncInvoice } from "@/lib/invoiceData";
 import {
   INVOICE_STATUS_LABEL,
-  invoiceAmountDueNow,
   invoiceCheckPayable,
   invoiceFooterNote,
-  invoiceTotalLabel,
+  invoiceSummary,
   type InvoiceStatus,
 } from "@/lib/invoice";
 import { formatCents } from "@/lib/receipt-pricing";
@@ -22,7 +21,7 @@ import EmailInvoiceButton from "@/components/EmailInvoiceButton";
 import PayInvoiceButton from "@/components/PayInvoiceButton";
 import PaymentNotice from "@/components/PaymentNotice";
 import { getInvoicePayments } from "@/lib/invoicePaymentData";
-import { invoicePaidWith, invoiceReceipts, onlinePaymentBlock, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import { onlinePaymentBlock, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 import { onlinePaymentEnabled } from "@/lib/stripe";
 import type { PaymentKind } from "@/lib/paymentSchedule";
 
@@ -115,8 +114,7 @@ export default async function InvoicePage({
   const checks = invoiceCheckPayable(invoice);
 
   const payOnline = onlinePaymentEnabled();
-  // Read even with online payment off, so a paid invoice still says what it was paid with.
-  // A failed read only hides the Pay button and that line: the invoice itself still shows.
+  // A failed read only hides the Pay button: the invoice itself still shows.
   const payments: InvoicePaymentRow[] | null = await getInvoicePayments(caseId).catch((err) => {
     console.error("[invoice page] couldn't read online payments:", err);
     return null;
@@ -126,8 +124,7 @@ export default async function InvoicePage({
   // The page runs in one Stripe mode: a sandbox payment says nothing about a
   // live invoice, nor the reverse.
   const modeRows = payments ? sameModeRows(payments) : null;
-  const paidWith = paid ? invoicePaidWith(modeRows) : null;
-  const receipts = invoiceReceipts(invoice, modeRows);
+  const summary = invoiceSummary(invoice);
   const underway = modeRows
     ? modeRows.some((p) => p.status === "review")
       ? "review"
@@ -259,7 +256,6 @@ export default async function InvoicePage({
             </p>
             <p>Issued {formatCentralDate(invoice.issuedAt)}</p>
             {paid && invoice.paidAt && <p>Paid {formatCentralDate(invoice.paidAt)}</p>}
-            {paidWith && <p>{paidWith}</p>}
           {!paid &&
             (invoice.depositPaid ? (
               invoice.dueAt ? <p>Balance due {formatDeadline(invoice.dueAt)}</p> : <p>Deposit received</p>
@@ -302,29 +298,43 @@ export default async function InvoicePage({
             </tbody>
           </table>
 
-          {(() => {
-            // Once part of the invoice is in, the big figure is what's left,
-            // not the total, and the label says so.
-            const partlyPaid = invoice.paymentPlan === "deposit" && !paid && !voided && invoice.paidCents > 0;
-            const amountDueNow = invoiceAmountDueNow(invoice);
-            return (
-              <div className="mt-6 flex items-center justify-between gap-4 rounded-xl bg-blue-50 px-6 py-5 sm:px-7">
-                <p className="font-bold text-blue-600">
-                  {partlyPaid ? "Remaining balance" : invoiceTotalLabel(invoice)}
-                </p>
-                <div className="text-right">
-                  {amountDueNow !== invoice.totalCents && (
-                    <p className="text-xs font-medium text-blue-500">
-                      Invoice total {formatCents(invoice.totalCents)}
-                    </p>
-                  )}
-                  <p className={`text-2xl font-bold text-blue-600 sm:text-3xl ${voided ? "line-through opacity-60" : ""}`}>
-                    {formatCents(amountDueNow)}
-                  </p>
-                </div>
+          {/* TOTAL, EACH PAYMENT, TOTAL PAID, BALANCE DUE: the same order in the PDF and the email */}
+          <dl className="mt-5 space-y-3 text-sm">
+            <div className="flex items-center justify-between gap-4">
+              <dt className="font-bold">Invoice total</dt>
+              <dd className={`font-bold ${voided ? "line-through opacity-60" : ""}`}>{formatCents(invoice.totalCents)}</dd>
+            </div>
+            {invoice.receipts.map((r, i) => (
+              <div key={r.number} className="flex items-start justify-between gap-4">
+                <dt className="min-w-0">
+                  <span className="font-medium text-slate-800">{r.label}</span>
+                  <span className="block text-xs text-slate-500">
+                    {[formatCentralDate(r.paidAt), r.method].filter(Boolean).map((part) => `${part} · `)}
+                    <a
+                      href={`/invoice/${caseId}/receipt/${i + 1}`}
+                      target="_blank"
+                      rel="noopener"
+                      className="font-medium text-blue-600 hover:underline print:text-slate-500"
+                    >
+                      Receipt {r.number}
+                    </a>
+                  </span>
+                </dt>
+                <dd className="whitespace-nowrap font-semibold">-{formatCents(r.amountCents)}</dd>
               </div>
-            );
-          })()}
+            ))}
+            <div className="flex items-center justify-between gap-4 border-t border-slate-200 pt-3">
+              <dt className="font-bold">Total paid</dt>
+              <dd className="font-bold">{formatCents(summary.paidCents)}</dd>
+            </div>
+          </dl>
+          <div className="mt-4 flex items-center justify-between gap-4 rounded-xl bg-blue-50 px-6 py-5 sm:px-7">
+            <p className="font-bold text-blue-600">{summary.due.label}</p>
+            <div className="text-right">
+              {summary.due.note && <p className="text-xs font-medium text-blue-500">{summary.due.note}</p>}
+              <p className="text-2xl font-bold text-blue-600 sm:text-3xl">{formatCents(summary.due.amountCents)}</p>
+            </div>
+          </div>
 
           {invoice.paymentPlan === "deposit" && invoice.status !== "paid" && invoice.status !== "void" && (
             <div className="mt-4 rounded-xl border border-slate-200 px-6 py-5 sm:px-7">
@@ -348,31 +358,6 @@ export default async function InvoicePage({
                   </dt>
                   <dd className="font-semibold">{formatCents(invoice.balanceCents)}</dd>
                 </div>
-                <div className="flex items-center justify-between gap-4 border-t border-slate-200 pt-2">
-                  <dt className="text-slate-600">Received so far</dt>
-                  <dd className="font-semibold">{formatCents(invoice.paidCents)}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <dt className="font-bold text-slate-800">Remaining balance</dt>
-                  <dd className="font-bold text-slate-800">{formatCents(invoice.remainingCents)}</dd>
-                </div>
-              </dl>
-            </div>
-          )}
-
-          {receipts.length > 0 && (
-            <div className="mt-4 rounded-xl border border-slate-200 px-6 py-5 sm:px-7">
-              <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Payments received</p>
-              <dl className="mt-3 space-y-2 text-sm">
-                {receipts.map((r, i) => (
-                  <div key={i} className="flex items-center justify-between gap-4">
-                    <dt className="text-slate-600">
-                      {r.label}
-                      {r.detail && <span className="ml-2 text-xs font-semibold text-slate-500">{r.detail}</span>}
-                    </dt>
-                    <dd className="font-semibold">{formatCents(r.amountCents)}</dd>
-                  </div>
-                ))}
               </dl>
             </div>
           )}

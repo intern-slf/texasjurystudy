@@ -71,7 +71,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
     // module: the succeeded rows are what freeze an invoice after a deposit.
     supabaseAdmin
       .from("invoice_payments")
-      .select("amount_cents, status, payment_type, livemode")
+      .select("id, amount_cents, status, payment_type, livemode, succeeded_at, method_type, method_brand, method_last4")
       .eq("case_id", caseId),
   ]);
   if (invoiceError) throw new Error(`Couldn't read the invoice: ${invoiceError.message}`);
@@ -97,7 +97,7 @@ export async function syncInvoice(caseId: string, nowMs: number = Date.now()): P
 
   const payments = sameModeRows(
     (paymentRows ?? []) as (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> &
-      Pick<InvoicePaymentRow, "livemode">)[]
+      Pick<InvoicePaymentRow, "id" | "livemode" | "succeeded_at" | "method_type" | "method_brand" | "method_last4">)[]
   );
   // A sandbox payment never freezes a live invoice, nor a live one a sandbox's.
   const paymentMade =

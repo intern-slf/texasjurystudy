@@ -1,6 +1,7 @@
 import type Stripe from "stripe";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { syncInvoice } from "@/lib/invoiceData";
+import { receiptPdfFileName, renderReceiptPdf } from "@/lib/invoicePdf";
 import type { InvoiceView } from "@/lib/invoice";
 import { emailWrapper, escHtml, sendEmail } from "@/lib/mail";
 import { SUPPORT_EMAIL } from "@/lib/legal-constants";
@@ -459,7 +460,8 @@ async function notifyAdminQuietly(
 
 /**
  * Tells the firm its payment arrived: a card payment at once, a bank payment
- * once it clears. `invoice` is as it stood before this payment. Only logs a
+ * once it clears. `invoice` is as it stood before this payment. The receipt is
+ * attached; if it can't be made, the email still goes without it. Only logs a
  * failure: the payment is recorded either way. Money held for review isn't
  * confirmed here, since info@ has to settle it first.
  */
@@ -478,13 +480,15 @@ async function confirmToFirmQuietly(
 
     const amount = formatCents(payment.amount_cents);
     const deposit = kind === "deposit";
+    const receipt = await receiptFor(payment);
     const rows: [string, string | null][] = [
       ["Case", invoice.caseTitle],
       ["Invoice", invoice.number],
+      ["Receipt", receipt?.number ?? null],
       [deposit ? "Deposit paid" : "Amount paid", amount],
       ["Paid with", paymentMethodLabel(payment)],
       ["Date", formatCentralDate(paidAt)],
-      ["Balance remaining", formatCents(deposit ? invoice.totalCents - payment.amount_cents : 0)],
+      ["Balance due", formatCents(deposit ? invoice.totalCents - payment.amount_cents : 0)],
     ];
     const details = rows
       .filter(([, value]) => value)
@@ -509,15 +513,35 @@ async function confirmToFirmQuietly(
             deposit
               ? "Thank you. The remaining balance is due on the day of your focus group."
               : "Thank you. Your invoice is paid in full."
-          }
+          }${receipt ? " Your receipt is attached." : ""}
         </p>
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${details}
         </table>
         <p style="margin:0 0 16px;font-size:14px;"><a href="${appUrl()}/invoice/${encodeURIComponent(payment.case_id)}" style="color:#1e3a8a;font-weight:600;">View your invoice</a></p>
         <p style="margin:0;font-size:14px;color:#475569;">Questions? Email <a href="mailto:${SUPPORT_EMAIL}" style="color:#1e3a8a;">${SUPPORT_EMAIL}</a>.</p>
       `),
+      ...(receipt
+        ? { attachments: [{ filename: receipt.fileName, contentType: "application/pdf", contentBase64: receipt.pdfBase64 }] }
+        : {}),
     });
   } catch (err) {
     console.error("[invoicePayment] couldn't email the firm its confirmation:", err);
+  }
+}
+
+/** The receipt for a payment just recorded, as a PDF. Null, and logged, when it can't be made. */
+async function receiptFor(
+  payment: InvoicePaymentRow
+): Promise<{ number: string; fileName: string; pdfBase64: string } | null> {
+  try {
+    // Read again: this payment is on the invoice now.
+    const invoice = (await syncInvoice(payment.case_id!))?.invoice;
+    const receipt = invoice?.receipts.find((r) => r.paymentId === payment.id);
+    if (!invoice || !receipt) throw new Error("the payment isn't on its invoice");
+    const pdf = await renderReceiptPdf(invoice, receipt);
+    return { number: receipt.number, fileName: receiptPdfFileName(receipt), pdfBase64: Buffer.from(pdf).toString("base64") };
+  } catch (err) {
+    console.error(`[invoicePayment] couldn't make the receipt for payment ${payment.id}:`, err);
+    return null;
   }
 }
