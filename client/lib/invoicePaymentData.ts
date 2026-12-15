@@ -5,6 +5,7 @@ import type { InvoiceView } from "@/lib/invoice";
 import { emailWrapper, escHtml, sendEmail } from "@/lib/mail";
 import { SUPPORT_EMAIL } from "@/lib/legal-constants";
 import { formatCents } from "@/lib/receipt-pricing";
+import { formatCentralDate } from "@/lib/timezone";
 import { getStripe, onlinePaymentEnabled, stripeKeyIsLive } from "@/lib/stripe";
 import {
   canMoveTo,
@@ -358,7 +359,14 @@ export async function applyCheckoutEvent(event: Stripe.Event): Promise<string> {
     if (verdict === "pay") await markCasePaidOnline(caseId, paidAt);
     else await markCaseDepositPaidOnline(caseId, paidAt, event.livemode);
     const moved = await moveInvoicePayment(session.id, "succeeded", { ...settled, succeeded_at: paidAt });
-    if (moved) await notifyAdminQuietly(moved, verdict === "deposit" ? "deposit" : "paid", invoice);
+    // Only the delivery that moves the row sends these, so a retry never repeats them.
+    if (moved) {
+      const paidKind = verdict === "deposit" ? "deposit" : "paid";
+      await Promise.all([
+        notifyAdminQuietly(moved, paidKind, invoice),
+        confirmToFirmQuietly(moved, paidKind, invoice, paidAt),
+      ]);
+    }
     await closeOpenPaymentsQuietly(caseId, session.id);
     return moved ? (verdict === "deposit" ? "deposit paid" : "paid") : "already paid";
   }
@@ -446,5 +454,70 @@ async function notifyAdminQuietly(
     });
   } catch (err) {
     console.error("[invoicePayment] couldn't email the admin:", err);
+  }
+}
+
+/**
+ * Tells the firm its payment arrived: a card payment at once, a bank payment
+ * once it clears. `invoice` is as it stood before this payment. Only logs a
+ * failure: the payment is recorded either way. Money held for review isn't
+ * confirmed here, since info@ has to settle it first.
+ */
+async function confirmToFirmQuietly(
+  payment: InvoicePaymentRow,
+  kind: "paid" | "deposit",
+  invoice: InvoiceView | null,
+  paidAt: string
+): Promise<void> {
+  try {
+    const to = invoice?.billedTo.email;
+    if (!invoice || !to || !payment.case_id) {
+      console.error(`[invoicePayment] no firm email to confirm payment ${payment.id} to`);
+      return;
+    }
+
+    const amount = formatCents(payment.amount_cents);
+    const deposit = kind === "deposit";
+    const rows: [string, string | null][] = [
+      ["Case", invoice.caseTitle],
+      ["Invoice", invoice.number],
+      [deposit ? "Deposit paid" : "Amount paid", amount],
+      ["Paid with", paymentMethodLabel(payment)],
+      ["Date", formatCentralDate(paidAt)],
+      ["Balance remaining", formatCents(deposit ? invoice.totalCents - payment.amount_cents : 0)],
+    ];
+    const details = rows
+      .filter(([, value]) => value)
+      .map(
+        ([label, value]) => `
+          <tr>
+            <td style="padding:8px 16px 8px 0;font-size:14px;color:#64748b;border-bottom:1px solid #e2e8f0;">${label}</td>
+            <td style="padding:8px 0;font-size:14px;font-weight:600;color:#1e293b;text-align:right;border-bottom:1px solid #e2e8f0;">${escHtml(value!)}</td>
+          </tr>`
+      )
+      .join("");
+
+    // A sandbox payment on a preview moved no money, so the email says so.
+    const test = payment.livemode ? "" : "[Test] ";
+    await sendEmail({
+      to,
+      subject: `${test}${deposit ? "Deposit received" : "Payment received"}: ${amount} for ${invoice.caseTitle}`,
+      html: emailWrapper(`
+        <h2 style="margin:0 0 8px;font-size:20px;font-weight:700;color:#1e3a8a;">${test}${deposit ? "We received your deposit" : "We received your payment"}</h2>
+        <p style="margin:0 0 16px;font-size:15px;color:#475569;">
+          ${
+            deposit
+              ? "Thank you. The remaining balance is due on the day of your focus group."
+              : "Thank you. Your invoice is paid in full."
+          }
+        </p>
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 24px;">${details}
+        </table>
+        <p style="margin:0 0 16px;font-size:14px;"><a href="${appUrl()}/invoice/${encodeURIComponent(payment.case_id)}" style="color:#1e3a8a;font-weight:600;">View your invoice</a></p>
+        <p style="margin:0;font-size:14px;color:#475569;">Questions? Email <a href="mailto:${SUPPORT_EMAIL}" style="color:#1e3a8a;">${SUPPORT_EMAIL}</a>.</p>
+      `),
+    });
+  } catch (err) {
+    console.error("[invoicePayment] couldn't email the firm its confirmation:", err);
   }
 }
