@@ -8,6 +8,7 @@ import {
   type InvoiceStatus,
   type InvoiceView,
 } from "@/lib/invoice";
+import type { InvoiceReceipt } from "@/lib/invoicePayment";
 import { formatCents } from "@/lib/receipt-pricing";
 import { formatDeadline } from "@/lib/slotBooking";
 import { formatCentralDate } from "@/lib/timezone";
@@ -188,8 +189,15 @@ class Pen {
   }
 }
 
-/** `paidWith`: how a paid invoice was paid ("Visa ending in 4242"), from lib/invoicePayment.ts's invoicePaidWith. */
-export async function renderInvoicePdf(invoice: InvoiceView, paidWith: string | null = null): Promise<Uint8Array> {
+/**
+ * `paidWith`: how a paid invoice was paid ("Visa ending in 4242"), from lib/invoicePayment.ts's invoicePaidWith.
+ * `receipts`: its separate payments, from invoiceReceipts there.
+ */
+export async function renderInvoicePdf(
+  invoice: InvoiceView,
+  paidWith: string | null = null,
+  receipts: InvoiceReceipt[] = []
+): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle(`Invoice ${invoice.number} - ${LEGAL_ENTITY}`, { showInWindowTitleBar: true });
   doc.setAuthor(LEGAL_ENTITY);
@@ -307,33 +315,35 @@ export async function renderInvoicePdf(invoice: InvoiceView, paidWith: string | 
     pen.line(MARGIN, RIGHT, top, C.slate200);
   }
 
-  /* PAYMENT SCHEDULE, then the total and where to mail a check, kept together. */
+  /* PAYMENT SCHEDULE (or, once paid, the payments received), then the total and where to mail a check, kept together. */
   const checks = invoiceCheckPayable(invoice);
   const checksHeight = checks ? 30 + 17 + checks.addressLines.length * 14 : 0;
   const schedule =
     invoice.paymentPlan === "deposit" && invoice.status !== "paid" && invoice.status !== "void";
-  const scheduleRows = schedule ? 4 : 0;
-  const scheduleHeight = schedule ? 24 + scheduleRows * 18 + 16 : 0;
+  const scheduleRows = schedule ? 4 : receipts.length;
+  const scheduleHeight = scheduleRows ? 24 + scheduleRows * 18 + 16 : 0;
   if (top + 24 + scheduleHeight + 56 + checksHeight > FOOTER_TOP - 16) {
     pen = new Pen(doc.addPage([PAGE_W, PAGE_H]), fonts);
     top = MARGIN;
   }
   top += 24;
-  if (schedule) {
-    pen.text("PAYMENT SCHEDULE", MARGIN, top, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
+  if (scheduleRows) {
+    pen.text(schedule ? "PAYMENT SCHEDULE" : "PAYMENTS RECEIVED", MARGIN, top, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
     let y = top + 20;
-    const rows: Array<[string, string]> = [
-      [
-        `30% deposit (${invoice.depositPaid ? "received" : invoice.approved ? "due now" : "due when approved"})`,
-        formatCents(invoice.depositCents),
-      ],
-      [
-        `70% balance (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
-        formatCents(invoice.balanceCents),
-      ],
-      ["Received so far", formatCents(invoice.paidCents)],
-      ["Remaining balance", formatCents(invoice.remainingCents)],
-    ];
+    const rows: Array<[string, string]> = !schedule
+      ? receipts.map((r) => [r.detail ? `${r.label} (${r.detail})` : r.label, formatCents(r.amountCents)])
+      : [
+          [
+            `30% deposit (${invoice.depositPaid ? "received" : invoice.approved ? "due now" : "due when approved"})`,
+            formatCents(invoice.depositCents),
+          ],
+          [
+            `70% balance (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
+            formatCents(invoice.balanceCents),
+          ],
+          ["Received so far", formatCents(invoice.paidCents)],
+          ["Remaining balance", formatCents(invoice.remainingCents)],
+        ];
     for (const [label, value] of rows) {
       pen.text(label, MARGIN, y, { size: 10, color: C.slate700 });
       pen.text(value, RIGHT, y, { size: 10, font: bold, color: C.slate800, align: "right" });

@@ -22,7 +22,7 @@ import EmailInvoiceButton from "@/components/EmailInvoiceButton";
 import PayInvoiceButton from "@/components/PayInvoiceButton";
 import PaymentNotice from "@/components/PaymentNotice";
 import { getInvoicePayments } from "@/lib/invoicePaymentData";
-import { invoicePaidWith, onlinePaymentBlock, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
+import { invoicePaidWith, invoiceReceipts, onlinePaymentBlock, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 import { onlinePaymentEnabled } from "@/lib/stripe";
 import type { PaymentKind } from "@/lib/paymentSchedule";
 
@@ -127,6 +127,7 @@ export default async function InvoicePage({
   // live invoice, nor the reverse.
   const modeRows = payments ? sameModeRows(payments) : null;
   const paidWith = paid ? invoicePaidWith(modeRows) : null;
+  const receipts = invoiceReceipts(invoice, modeRows);
   const underway = modeRows
     ? modeRows.some((p) => p.status === "review")
       ? "review"
@@ -355,6 +356,23 @@ export default async function InvoicePage({
                   <dt className="font-bold text-slate-800">Remaining balance</dt>
                   <dd className="font-bold text-slate-800">{formatCents(invoice.remainingCents)}</dd>
                 </div>
+              </dl>
+            </div>
+          )}
+
+          {receipts.length > 0 && (
+            <div className="mt-4 rounded-xl border border-slate-200 px-6 py-5 sm:px-7">
+              <p className="text-xs font-bold uppercase tracking-[0.14em] text-slate-500">Payments received</p>
+              <dl className="mt-3 space-y-2 text-sm">
+                {receipts.map((r, i) => (
+                  <div key={i} className="flex items-center justify-between gap-4">
+                    <dt className="text-slate-600">
+                      {r.label}
+                      {r.detail && <span className="ml-2 text-xs font-semibold text-slate-500">{r.detail}</span>}
+                    </dt>
+                    <dd className="font-semibold">{formatCents(r.amountCents)}</dd>
+                  </div>
+                ))}
               </dl>
             </div>
           )}

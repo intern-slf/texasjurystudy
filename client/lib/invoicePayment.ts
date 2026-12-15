@@ -8,6 +8,7 @@ import {
   type PaymentSummary,
 } from "@/lib/paymentSchedule";
 import { deploymentIsLive } from "@/lib/stripe";
+import { formatCentralDate } from "@/lib/timezone";
 
 export type { PaymentKind } from "@/lib/paymentSchedule";
 
@@ -296,4 +297,50 @@ export function paymentMethodLabel(method: PaymentMethodInfo): string | null {
 export function invoicePaidWith(payments: (PaymentMethodInfo & Pick<InvoicePaymentRow, "status">)[] | null): string | null {
   const paid = payments?.find((p) => p.status === "succeeded");
   return paid ? paymentMethodLabel(paid) : null;
+}
+
+/** One payment on a paid invoice: "30% deposit", "Dec 15, 2026 · Visa ending in 9668", $127.50. */
+export type InvoiceReceipt = { label: string; detail: string | null; amountCents: number };
+
+/**
+ * The separate payments behind a paid invoice, oldest first, for the invoice
+ * page, its PDF and its email. Empty unless it was paid in more than one part:
+ * one payment is just the total, which those already show. Money with no
+ * payment row (a check an admin recorded) is the last line, so the lines
+ * always add up to the total. `payments` is this Stripe mode's rows.
+ */
+export function invoiceReceipts(
+  invoice: Pick<InvoiceView, "status" | "totalCents" | "balanceCents">,
+  payments:
+    | (Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type"> &
+        Partial<Pick<InvoicePaymentRow, "succeeded_at" | "method_type" | "method_brand" | "method_last4">>)[]
+    | null
+): InvoiceReceipt[] {
+  if (invoice.status !== "paid" || !payments) return [];
+  const receipts: InvoiceReceipt[] = payments
+    .filter((p) => p.status === "succeeded")
+    .sort((a, b) => Date.parse(a.succeeded_at ?? "") - Date.parse(b.succeeded_at ?? "") || 0)
+    .map((p) => {
+      const method = paymentMethodLabel({
+        method_type: p.method_type ?? null,
+        method_brand: p.method_brand ?? null,
+        method_last4: p.method_last4 ?? null,
+      });
+      return {
+        label:
+          p.payment_type === "deposit"
+            ? "30% deposit"
+            : p.payment_type === "balance"
+              ? p.amount_cents === invoice.balanceCents
+                ? "70% balance"
+                : "Balance"
+              : "Payment",
+        detail: [formatCentralDate(p.succeeded_at), method].filter(Boolean).join(" · ") || null,
+        amountCents: p.amount_cents,
+      };
+    });
+  if (!receipts.length) return [];
+  const rest = invoice.totalCents - receipts.reduce((sum, r) => sum + r.amountCents, 0);
+  if (rest > 0) receipts.push({ label: "Other payment received", detail: null, amountCents: rest });
+  return receipts.length > 1 ? receipts : [];
 }

@@ -8,7 +8,7 @@ import { invoicePdfFileName } from "@/lib/invoicePdf";
 import { STRIPE_MIN_CHARGE_CENTS } from "@/lib/invoicePayment";
 import { onlinePaymentEnabled } from "@/lib/stripe";
 import type { InvoicePaymentRow } from "@/lib/invoicePayment";
-import { onlinePaymentBlock } from "@/lib/invoicePayment";
+import { invoiceReceipts, onlinePaymentBlock, sameModeRows } from "@/lib/invoicePayment";
 
 /**
  * The invoice, emailed to the firm by an admin (lib/actions/adminInvoice.ts),
@@ -17,6 +17,9 @@ import { onlinePaymentBlock } from "@/lib/invoicePayment";
  * to that page, where the firm can pay it online while it's owed (once Stripe
  * is set up). Every value a firm typed is escaped.
  */
+
+type EmailPayment = Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode"> &
+  Partial<Pick<InvoicePaymentRow, "succeeded_at" | "method_type" | "method_brand" | "method_last4">>;
 
 const appUrl = () => (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/$/, "");
 
@@ -29,7 +32,7 @@ export function invoiceEmailSubject(invoice: Pick<InvoiceView, "number" | "caseT
 export function invoiceEmailHtml(
   caseId: string,
   invoice: InvoiceView,
-  payments: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode">[] | null = []
+  payments: EmailPayment[] | null = []
 ): string {
   const paid = invoice.status === "paid";
   const overdue = invoice.status === "overdue";
@@ -105,6 +108,22 @@ export function invoiceEmailHtml(
                   ? "Nothing is due yet: payment will be due on the day of your focus group, once it's scheduled."
                   : "";
 
+  const receipts = invoiceReceipts(invoice, payments && sameModeRows(payments));
+  const receiptsBlock = receipts.length
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:6px;margin:0 0 16px;">
+      <tr><td colspan="2" style="padding:12px 20px 4px;${LABEL}">Payments received</td></tr>
+      ${receipts
+        .map(
+          (r) => `
+      <tr>
+        <td style="padding:6px 20px;font-size:14px;color:#475569;">${escHtml(r.label)}${r.detail ? ` <span style="color:#64748b;">(${escHtml(r.detail)})</span>` : ""}</td>
+        <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${formatCents(r.amountCents)}</td>
+      </tr>`
+        )
+        .join("")}
+    </table>`
+    : "";
+
   const checks = invoiceCheckPayable(invoice);
   const checksBlock = checks
     ? `
@@ -160,7 +179,7 @@ export function invoiceEmailHtml(
         <td style="padding:6px 20px 14px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${formatCents(invoice.paidCents)}</td>
       </tr>
     </table>`
-        : ""
+        : receiptsBlock
     }
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#eff6ff;border-radius:6px;margin:0 0 24px;">
       <tr>
@@ -209,7 +228,7 @@ export async function sendInvoiceEmail(args: {
   caseId: string;
   invoice: InvoiceView;
   pdf: Uint8Array;
-  payments?: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode">[] | null;
+  payments?: EmailPayment[] | null;
 }): Promise<{ attached: boolean }> {
   const result = await sendEmail({
     to: args.to,
