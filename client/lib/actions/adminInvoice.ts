@@ -5,7 +5,7 @@ import { syncInvoice } from "@/lib/invoiceData";
 import { sendInvoiceEmail } from "@/lib/invoiceEmail";
 import { renderInvoicePdf } from "@/lib/invoicePdf";
 import { getInvoicePayments } from "@/lib/invoicePaymentData";
-import { invoicePaidWith, sameModeRows } from "@/lib/invoicePayment";
+import { invoicePaidWith, invoiceReceipts, sameModeRows } from "@/lib/invoicePayment";
 
 // An admin action, so it starts with requireAdmin(): as a server action it can
 // be called by anyone signed in, with any arguments.
@@ -47,12 +47,12 @@ export async function emailInvoice(caseId: string): Promise<Result> {
     console.error("[emailInvoice] couldn't read online payments:", err);
     return null;
   });
-  const paidWith =
-    invoice.status === "paid" ? invoicePaidWith(payments ? sameModeRows(payments) : null) : null;
+  const modeRows = payments ? sameModeRows(payments) : null;
+  const paidWith = invoice.status === "paid" ? invoicePaidWith(modeRows) : null;
 
   let pdf: Uint8Array;
   try {
-    pdf = await renderInvoicePdf(invoice, paidWith);
+    pdf = await renderInvoicePdf(invoice, paidWith, invoiceReceipts(invoice, modeRows));
   } catch (err) {
     console.error("[emailInvoice] couldn't make the PDF:", err);
     return fail("Couldn't make the invoice PDF, so nothing was sent.");

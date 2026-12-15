@@ -4,6 +4,7 @@ import {
   canMoveTo,
   checkoutEventOutcome,
   invoicePaidWith,
+  invoiceReceipts,
   onlinePaymentBlock,
   paymentMethodLabel,
   settleOutcome,
@@ -375,6 +376,34 @@ describe("paymentMethodLabel", () => {
     ).toBe("Visa ending in 4242");
     expect(invoicePaidWith([{ status: "processing", ...method("us_bank_account", "BANK", "6789") }])).toBeNull();
     expect(invoicePaidWith(null)).toBeNull();
+  });
+});
+
+describe("invoiceReceipts", () => {
+  const paidInvoice = { status: "paid" as const, totalCents: 42500, balanceCents: 29750 };
+  const card = { method_type: "card", method_brand: "visa", method_last4: "9668" };
+  const deposit = { status: "succeeded" as const, payment_type: "deposit" as const, amount_cents: 12750, succeeded_at: "2026-12-15T22:35:44Z", ...card };
+  const balance = { status: "succeeded" as const, payment_type: "balance" as const, amount_cents: 29750, succeeded_at: "2026-12-15T22:38:14Z", ...card };
+
+  it("lists the 30% and the 70% as they were paid, oldest first", () => {
+    expect(invoiceReceipts(paidInvoice, [balance, deposit, { ...deposit, status: "expired" }])).toEqual([
+      { label: "30% deposit", detail: "Dec 15, 2026 · Visa ending in 9668", amountCents: 12750 },
+      { label: "70% balance", detail: "Dec 15, 2026 · Visa ending in 9668", amountCents: 29750 },
+    ]);
+  });
+
+  it("adds money with no online payment, so the lines make the total", () => {
+    expect(invoiceReceipts(paidInvoice, [balance])).toEqual([
+      expect.objectContaining({ label: "70% balance", amountCents: 29750 }),
+      { label: "Other payment received", detail: null, amountCents: 12750 },
+    ]);
+  });
+
+  it("is empty for one payment, an unpaid invoice, or payments that couldn't be read", () => {
+    expect(invoiceReceipts(paidInvoice, [{ ...deposit, payment_type: "full", amount_cents: 42500 }])).toEqual([]);
+    expect(invoiceReceipts({ ...paidInvoice, status: "unpaid" }, [deposit, balance])).toEqual([]);
+    expect(invoiceReceipts(paidInvoice, [])).toEqual([]);
+    expect(invoiceReceipts(paidInvoice, null)).toEqual([]);
   });
 });
 
