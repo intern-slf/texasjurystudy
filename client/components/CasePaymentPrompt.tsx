@@ -107,7 +107,7 @@ export default function CasePaymentPrompt({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-green-500/20 bg-green-500/10 p-3 text-green-700">
         <span className="text-sm font-medium">Invoice paid. Thank you.</span>
         <Link href={invoiceHref} className="text-sm font-medium hover:underline">
-          View invoice
+          View invoice and receipts
         </Link>
       </div>
     );
@@ -120,7 +120,7 @@ export default function CasePaymentPrompt({
           Deposit received. The remaining balance is due on the day of your focus group.
         </span>
         <Link href={invoiceHref} className="text-sm font-medium hover:underline">
-          View invoice
+          View invoice and receipt
         </Link>
       </div>
     );
