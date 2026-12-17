@@ -140,12 +140,22 @@ export default async function RequesteeCaseDetailPage({
   // payment: the same invoice view and payments, and the same
   // onlinePaymentBlock for the installment that's next.
   let canPayOnline = false;
+  // Says what the button pays, like the invoice page's buttons.
+  let payLabel = "Pay invoice";
   if (invoice && payments) {
     // The 30/70 plan asks for the deposit until it's in, then the balance;
     // the pay-in-full plan and legacy one-payment invoices ask for it all.
     const nextKind: PaymentKind =
       invoice.paymentPlan === "deposit" ? (invoice.depositPaid ? "balance" : "deposit") : "full";
     canPayOnline = onlinePaymentBlock(invoice, payments, nextKind) === null;
+    payLabel =
+      nextKind === "deposit"
+        ? "Pay deposit (30%)"
+        : nextKind === "balance"
+          ? "Pay balance"
+          : invoice.paymentPlan === "full"
+            ? "Pay in full"
+            : "Pay invoice";
   }
 
   function StatusBadge() {
@@ -191,7 +201,7 @@ export default async function RequesteeCaseDetailPage({
                   {canPayOnline && (
                     <Link href={`/invoice/${c.id}`} className={buttonVariants({ size: "sm" })}>
                       <CreditCard className="h-4 w-4" aria-hidden="true" />
-                      Pay invoice
+                      {payLabel}
                     </Link>
                   )}
                   <Link

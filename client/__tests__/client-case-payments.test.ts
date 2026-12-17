@@ -8,6 +8,7 @@ const CASE_ID = "3f9a12bc-1d2e-4f50-8a6b-7c8d9e0f1a2b";
 const mocks = vi.hoisted(() => ({
   caseRow: { current: null as Record<string, unknown> | null },
   syncInvoice: vi.fn(),
+  payOnline: { current: false },
 }));
 
 const none = vi.hoisted(() => () => ({ default: () => null }));
@@ -25,7 +26,7 @@ vi.mock("@/lib/presenterDiscountServer", () => ({ presenterDiscountFor: () => nu
 vi.mock("@/lib/invoiceData", () => ({ syncInvoice: mocks.syncInvoice }));
 vi.mock("@/lib/invoicePaymentData", () => ({ getInvoicePayments: async () => [] }));
 // Receipts show even where online payment is off.
-vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => false, stripeKeyIsLive: () => false, deploymentIsLive: () => false }));
+vi.mock("@/lib/stripe", () => ({ onlinePaymentEnabled: () => mocks.payOnline.current, stripeKeyIsLive: () => false, deploymentIsLive: () => false }));
 vi.mock("@/lib/supabase/server", () => ({
   createClient: async () => ({
     auth: { getUser: async () => ({ data: { user: { id: "firm-1", user_metadata: { role: "requestee" } } } }) },
@@ -84,6 +85,7 @@ describe("the firm's case page", () => {
       hours_requested: 1,
       delivery_mode: "online",
     };
+    mocks.payOnline.current = false;
     mocks.syncInvoice.mockReset();
     mocks.syncInvoice.mockResolvedValue({ invoice: invoice(), ownerIds: ["firm-1"] });
   });
@@ -109,6 +111,21 @@ describe("the firm's case page", () => {
     expect(html).toContain("checking it against the invoice");
     expect(html).not.toContain("email sent to info@");
     expect(html).toContain("Receipt Value");
+  });
+
+  it("says which payment the Pay button is for", async () => {
+    mocks.payOnline.current = true;
+    const owed = { status: "unpaid", paidCents: 0, remainingCents: 42500, depositPaid: false, receipts: [], dueAt: new Date("2026-12-17T05:59:00Z") };
+    const cases: [object, string][] = [
+      [owed, "Pay deposit (30%)"],
+      [{ ...owed, depositPaid: true, paidCents: 12750, remainingCents: 29750, receipts: [deposit] }, "Pay balance"],
+      [{ ...owed, paymentPlan: "full" }, "Pay in full"],
+      [{ ...owed, paymentPlan: "scheduled" }, "Pay invoice"],
+    ];
+    for (const [over, label] of cases) {
+      mocks.syncInvoice.mockResolvedValue({ invoice: invoice(over), ownerIds: ["firm-1"] });
+      expect(await render()).toContain(`${label}</a>`);
+    }
   });
 
   it("has no payments box before approval, and still shows the case when the invoice can't be read", async () => {

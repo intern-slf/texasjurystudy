@@ -9,6 +9,13 @@ import type { PaymentKind } from "@/lib/paymentSchedule";
 
 const CHECKOUT_ORIGIN = "https://checkout.stripe.com";
 
+/** What each button pays, so a firm on the 30/70 plan can tell them apart. */
+const PAY_LABEL: Record<PaymentKind, string> = {
+  deposit: "Pay deposit (30%)",
+  balance: "Pay balance",
+  full: "Pay in full",
+};
+
 /**
  * For the firm: pays the invoice online. Opens a Stripe Checkout session
  * (card or bank transfer) and sends the browser there; Stripe sends it back
@@ -80,7 +87,7 @@ export default function PayInvoiceButton({
         onFocus={warmUp}
       >
         <CreditCard className="h-4 w-4" aria-hidden="true" />
-        {busy ? "Opening secure checkout…" : `Pay ${amountLabel} online`}
+        {busy ? "Opening secure checkout…" : `${PAY_LABEL[kind]} — ${amountLabel}`}
       </Button>
     </div>
   );

@@ -64,7 +64,7 @@ describe("CasePaymentPrompt", () => {
   it("asks for the 30% deposit as soon as the case is approved, before it has a date", () => {
     const html = render({ dueAt: null, paymentPlan: "deposit", approved: true, depositCents: 45000 });
     expect(html).toContain("Your 30% deposit of $450.00 is due now.");
-    expect(html).toContain("Pay invoice");
+    expect(html).toContain("Pay deposit (30%)");
   });
 
   it("says the deposit was received until the balance is due", () => {
@@ -72,6 +72,7 @@ describe("CasePaymentPrompt", () => {
     expect(html).toContain("Deposit received");
     expect(html).toContain("remaining balance is due on the day of your focus group");
     expect(html).not.toContain("Pay invoice");
+    expect(html).not.toContain("Pay deposit");
   });
 
   it("asks for the balance on the focus-group day once the deposit is in", () => {
@@ -93,7 +94,7 @@ describe("CasePaymentPrompt", () => {
   it("asks for the whole invoice once approved on the pay-in-full plan", () => {
     const html = render({ dueAt: null, paymentPlan: "full", approved: true });
     expect(html).toContain("Your invoice is due now.");
-    expect(html).toContain("Pay invoice");
+    expect(html).toContain("Pay in full");
     expect(render({ dueAt: null, paymentPlan: "full", approved: false })).toBe("");
   });
 

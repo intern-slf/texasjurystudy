@@ -166,7 +166,7 @@ export default function CasePaymentPrompt({
         {payOnline ? (
           <>
             <CreditCard className="h-4 w-4" aria-hidden="true" />
-            Pay invoice
+            {depositDue ? "Pay deposit (30%)" : fullDue ? "Pay in full" : "Pay invoice"}
           </>
         ) : (
           "View invoice"
