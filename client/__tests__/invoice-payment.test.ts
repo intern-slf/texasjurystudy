@@ -3,12 +3,12 @@ import { FakeDb } from "./helpers/fakeSupabase";
 import {
   canMoveTo,
   checkoutEventOutcome,
-  invoicePaidWith,
   onlinePaymentBlock,
   paymentMethodLabel,
   settleOutcome,
 } from "@/lib/invoicePayment";
 import { summarizePayments } from "@/lib/paymentSchedule";
+import { SUPPORT_EMAIL } from "@/lib/legal-constants";
 
 /* ---------------------------------------------------------------------------
    Paying an invoice online with Stripe Checkout: the rules (lib/invoicePayment),
@@ -136,6 +136,14 @@ function event(type: string, session: Record<string, unknown>) {
 function charged(details: Record<string, unknown>) {
   return { id: "pi_1", latest_charge: { id: "ch_1", payment_method_details: details } };
 }
+
+/** Every email sent, in order. */
+function sentMail() {
+  return (mocks.sendEmail.mock.calls as unknown as [
+    { to: string; subject: string; html: string; attachments?: { filename: string; contentBase64: string }[] },
+  ][]).map(([m]) => m);
+}
+const firmMail = () => sentMail().filter((m) => m.to === "jane@firm.com");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -357,17 +365,6 @@ describe("paymentMethodLabel", () => {
   it("says nothing when it doesn't know", () => {
     expect(paymentMethodLabel(method(null))).toBeNull();
     expect(paymentMethodLabel(method("link"))).toBe("Link");
-  });
-
-  it("takes the payment that succeeded", () => {
-    expect(
-      invoicePaidWith([
-        { status: "expired", ...method("card", "mastercard", "4444") },
-        { status: "succeeded", ...method("card", "visa", "4242") },
-      ])
-    ).toBe("Visa ending in 4242");
-    expect(invoicePaidWith([{ status: "processing", ...method("us_bank_account", "BANK", "6789") }])).toBeNull();
-    expect(invoicePaidWith(null)).toBeNull();
   });
 });
 
@@ -612,7 +609,102 @@ describe("applyCheckoutEvent", () => {
     expect(await apply("checkout.session.completed", { payment_status: "paid", payment_intent: "pi_1" })).toBe("paid");
     expect(db.rows("requestee_slot_bookings")[0]).toMatchObject({ paid_at: "2026-11-19T12:00:00.000Z", paid_by: null, slot_id: "slot-1" });
     expect(db.rows("invoice_payments")[0]).toMatchObject({ status: "succeeded", stripe_payment_intent_id: "pi_1" });
-    expect(mocks.sendEmail).toHaveBeenCalledTimes(1);
+    expect(sentMail().map((m) => m.to)).toEqual([SUPPORT_EMAIL, "jane@firm.com"]);
+  });
+
+  it("confirms a full payment to the firm", async () => {
+    mocks.live.current = true;
+    db.reset({ invoice_payments: [payment({ livemode: true })], requestee_slot_bookings: [] });
+    const { applyCheckoutEvent } = await import("@/lib/invoicePaymentData");
+
+    await applyCheckoutEvent({
+      ...event("checkout.session.completed", { payment_status: "paid", payment_intent: "pi_1" }),
+      livemode: true,
+    } as never);
+    const mail = firmMail()[0];
+    expect(mail.subject).toBe("Payment received: $1,500.00 for Smith v. Jones");
+    expect(mail.html).toContain("Your invoice is paid in full");
+    expect(mail.html).toContain("INV-2026-0007");
+    expect(mail.html).toContain("Visa ending in 4242");
+    expect(mail.html).toContain("Nov 19, 2026");
+    expect(mail.html).toContain(`https://app.example.com/invoice/${CASE_ID}`);
+  });
+
+  it("attaches the payment's receipt to the firm's confirmation", async () => {
+    db.reset({ invoice_payments: [payment()], requestee_slot_bookings: [] });
+    const paid = invoiceData();
+    const receipt = {
+      number: "INV-2026-0007-1",
+      label: "Payment in full",
+      paidAt: "2026-11-19T12:00:00.000Z",
+      method: "Visa ending in 4242",
+      amountCents: 150000,
+      balanceAfterCents: 0,
+      paymentId: "pay-1",
+    };
+    // Read to settle the payment, to mark the case paid, then for the receipt.
+    mocks.syncInvoice
+      .mockResolvedValueOnce(invoiceData())
+      .mockResolvedValueOnce(invoiceData())
+      .mockResolvedValueOnce({ ...paid, invoice: { ...paid.invoice, receipts: [receipt] } });
+
+    await apply("checkout.session.completed", { payment_status: "paid", payment_intent: "pi_1" });
+    const mail = firmMail()[0];
+    expect(mail.html).toContain("INV-2026-0007-1");
+    expect(mail.html).toContain("Your receipt is attached");
+    expect(mail.attachments).toHaveLength(1);
+    expect(mail.attachments![0].filename).toBe("Receipt INV-2026-0007-1 - Texas Jury Study.pdf");
+    expect(Buffer.from(mail.attachments![0].contentBase64, "base64").toString("latin1")).toMatch(/^%PDF/);
+  });
+
+  it("still confirms the payment when its receipt can't be made", async () => {
+    db.reset({ invoice_payments: [payment()], requestee_slot_bookings: [] });
+    mocks.syncInvoice.mockResolvedValueOnce(invoiceData()).mockRejectedValue(new Error("db down"));
+
+    await apply("checkout.session.completed", { payment_status: "paid" });
+    expect(firmMail()).toHaveLength(1);
+    expect(firmMail()[0].attachments).toBeUndefined();
+    expect(firmMail()[0].html).not.toContain("receipt is attached");
+  });
+
+  it("confirms a deposit to the firm with the balance left, marked as a test in the sandbox", async () => {
+    db.reset({ invoice_payments: [payment({ amount_cents: 45000, payment_type: "deposit" })], requestee_slot_bookings: [] });
+
+    await apply("checkout.session.completed", { payment_status: "paid", amount_total: 45000 });
+    const mail = firmMail()[0];
+    expect(mail.subject).toBe("[Test] Deposit received: $450.00 for Smith v. Jones");
+    expect(mail.html).toContain("$1,050.00");
+    expect(mail.html).toContain("due on the day of your focus group");
+    expect(mail.html).not.toContain("paid in full");
+  });
+
+  it("confirms a bank payment to the firm once it clears, not when it starts", async () => {
+    db.reset({ invoice_payments: [payment()], requestee_slot_bookings: [] });
+
+    await apply("checkout.session.completed", { payment_status: "unpaid" });
+    expect(firmMail()).toHaveLength(0);
+    await apply("checkout.session.async_payment_succeeded", { payment_status: "paid" });
+    expect(firmMail()).toHaveLength(1);
+  });
+
+  it("doesn't confirm a payment held for review to the firm", async () => {
+    db.reset({ invoice_payments: [payment({ amount_cents: 120000 })], requestee_slot_bookings: [] });
+
+    await apply("checkout.session.completed", { payment_status: "paid", amount_total: 120000 });
+    expect(sentMail().map((m) => m.to)).toEqual([SUPPORT_EMAIL]);
+  });
+
+  it("still records the payment when the emails fail or the firm has no address", async () => {
+    db.reset({ invoice_payments: [payment()], requestee_slot_bookings: [] });
+    mocks.sendEmail.mockRejectedValueOnce(new Error("mailer down")).mockRejectedValueOnce(new Error("mailer down"));
+    expect(await apply("checkout.session.completed", { payment_status: "paid" })).toBe("paid");
+
+    mocks.sendEmail.mockClear();
+    db.reset({ invoice_payments: [payment()], requestee_slot_bookings: [] });
+    const noEmail = invoiceData();
+    mocks.syncInvoice.mockResolvedValue({ ...noEmail, invoice: { ...noEmail.invoice, billedTo: { name: "Jane Doe", email: null } } });
+    expect(await apply("checkout.session.completed", { payment_status: "paid" })).toBe("paid");
+    expect(sentMail().map((m) => m.to)).toEqual([SUPPORT_EMAIL]);
   });
 
   it("records a paid case with no time held as a slot-less booking", async () => {

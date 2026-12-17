@@ -291,9 +291,3 @@ export function paymentMethodLabel(method: PaymentMethodInfo): string | null {
       return `${method.method_type.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())}${ending}`;
   }
 }
-
-/** How a paid invoice was paid online, from its payments: the one that succeeded. Null when none says. */
-export function invoicePaidWith(payments: (PaymentMethodInfo & Pick<InvoicePaymentRow, "status">)[] | null): string | null {
-  const paid = payments?.find((p) => p.status === "succeeded");
-  return paid ? paymentMethodLabel(paid) : null;
-}

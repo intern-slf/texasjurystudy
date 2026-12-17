@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
-  invoiceAmountDueNow,
+  invoiceSummary,
   invoiceCheckPayable,
   invoiceContent,
   invoiceFooterNote,
@@ -292,7 +292,7 @@ describe("invoiceCheckPayable: who to make a check out to", () => {
   });
 });
 
-describe("invoiceAmountDueNow: what the invoice asks for now", () => {
+describe("invoiceSummary: what the invoice asks for now", () => {
   const base = {
     status: "unpaid" as const,
     approved: true,
@@ -302,23 +302,90 @@ describe("invoiceAmountDueNow: what the invoice asks for now", () => {
     depositPaid: false,
     paidCents: 0,
     remainingCents: 170000,
+    receipts: [],
   };
+  const due = (over: Partial<Parameters<typeof invoiceSummary>[0]> = {}) => invoiceSummary({ ...base, ...over }).due;
 
-  it("asks for the deposit first, then the remaining balance", () => {
-    expect(invoiceAmountDueNow(base)).toBe(51000);
-    expect(invoiceAmountDueNow({ ...base, approved: false })).toBe(170000);
-    expect(invoiceAmountDueNow({ ...base, depositPaid: true, paidCents: 51000, remainingCents: 119000 })).toBe(119000);
-    expect(invoiceAmountDueNow({ ...base, paidCents: 51000, remainingCents: 119000 })).toBe(119000);
+  it("asks for the deposit first, noting the whole balance, then the balance", () => {
+    expect(due()).toEqual({ label: "30% deposit due now", amountCents: 51000, note: "Balance due $1,700.00" });
+    expect(due({ approved: false })).toEqual({ label: "Balance due", amountCents: 170000, note: null });
+    expect(due({ depositPaid: true, paidCents: 51000, remainingCents: 119000 })).toMatchObject({ label: "Balance due", amountCents: 119000 });
+    expect(due({ paidCents: 51000, remainingCents: 119000 }).amountCents).toBe(119000);
   });
 
   it("asks for the whole invoice on the pay-in-full plan and for legacy cases", () => {
-    expect(invoiceAmountDueNow({ ...base, paymentPlan: "full" })).toBe(170000);
-    expect(invoiceAmountDueNow({ ...base, paymentPlan: "scheduled" })).toBe(170000);
+    expect(due({ paymentPlan: "full" }).amountCents).toBe(170000);
+    expect(due({ paymentPlan: "scheduled" }).amountCents).toBe(170000);
   });
 
-  it("keeps the total once paid or void", () => {
-    expect(invoiceAmountDueNow({ ...base, status: "paid" })).toBe(170000);
-    expect(invoiceAmountDueNow({ ...base, status: "void" })).toBe(170000);
+  it("leaves nothing due once paid or void, even when marked paid by hand", () => {
+    expect(due({ status: "paid" })).toEqual({ label: "Balance due", amountCents: 0, note: null });
+    expect(due({ status: "void" }).amountCents).toBe(0);
+  });
+});
+
+describe("receipts: every payment on the invoice", () => {
+  const record = {
+    id: "inv-1",
+    invoice_number: "INV-2026-0026",
+    case_id: "case-1",
+    issued_at: "2026-12-15T17:49:09Z",
+    revised_at: null,
+    voided_at: null,
+    billed_to_name: "Faith Bryan",
+    billed_to_email: "faith@firm.com",
+    case_title: "Boyer v. Ramirez",
+    delivery_mode: "online" as const,
+    lines: [],
+    total_cents: 42500,
+  };
+  // Stripe isn't set up in this file's tests, so they run in sandbox mode.
+  const row = { status: "succeeded", livemode: false, method_type: "card", method_brand: "visa", method_last4: "9668" };
+  const deposit = { ...row, id: "p1", payment_type: "deposit" as const, amount_cents: 12750, succeeded_at: "2026-12-15T22:35:44Z" };
+  const balance = { ...row, id: "p2", payment_type: "balance" as const, amount_cents: 29750, succeeded_at: "2026-12-15T22:38:14Z" };
+  const PAID = "2026-12-15T22:38:14Z";
+  const receipts = (
+    booking: Partial<NonNullable<Parameters<typeof invoiceView>[0]["booking"]>>,
+    payments: Parameters<typeof invoiceView>[0]["payments"]
+  ) =>
+    invoiceView({
+      record,
+      booking: { held_since: null, paid_at: null, ...booking },
+      slot: null,
+      sessionTime: null,
+      nowMs: Date.parse(PAID),
+      paymentPlan: "deposit",
+      payments,
+    }).receipts;
+
+  it("numbers the 30% and the 70% in the order they were paid, with the balance after each", () => {
+    expect(receipts({ paid_at: PAID }, [balance, { ...deposit, id: "p0", status: "expired" }, deposit])).toEqual([
+      { number: "INV-2026-0026-1", label: "30% deposit", paidAt: deposit.succeeded_at, method: "Visa ending in 9668", amountCents: 12750, balanceAfterCents: 29750, paymentId: "p1" },
+      { number: "INV-2026-0026-2", label: "70% balance", paidAt: balance.succeeded_at, method: "Visa ending in 9668", amountCents: 29750, balanceAfterCents: 0, paymentId: "p2" },
+    ]);
+  });
+
+  it("keeps a deposit's receipt number once the balance is paid", () => {
+    expect(receipts({}, [deposit])[0].number).toBe("INV-2026-0026-1");
+  });
+
+  it("shows money an admin recorded, so the payments make the total", () => {
+    const check = { deposit_paid_at: "2026-12-10T15:00:00Z", deposit_livemode: null };
+    const byAdmin = { method: "Recorded by Texas Jury Study", paymentId: null };
+    expect(receipts({ ...check, paid_at: PAID }, [balance])).toMatchObject([
+      { ...byAdmin, label: "30% deposit", amountCents: 12750, paidAt: check.deposit_paid_at },
+      { label: "70% balance", amountCents: 29750 },
+    ]);
+    expect(receipts({ paid_at: PAID }, [deposit])).toMatchObject([
+      { label: "30% deposit" },
+      { ...byAdmin, label: "70% balance", amountCents: 29750, balanceAfterCents: 0 },
+    ]);
+    expect(receipts({ paid_at: PAID }, [])).toMatchObject([{ ...byAdmin, label: "Payment in full", amountCents: 42500 }]);
+  });
+
+  it("has none before any payment, and leaves out the other Stripe mode's", () => {
+    expect(receipts({}, [])).toEqual([]);
+    expect(receipts({}, [{ ...deposit, livemode: true }, { ...balance, status: "processing" }])).toEqual([]);
   });
 });
 
