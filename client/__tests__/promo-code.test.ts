@@ -277,3 +277,20 @@ describe("the admin's form", () => {
     expect(parsePromoCodeInput(null).ok).toBe(false);
   });
 });
+
+describe("a promo code on a case billed for the time it ran", () => {
+  it("takes its percentage off the prorated price, after the presenter discount", () => {
+    // 1 hour booked, ran 1h20 online: $1,133.33, then 50% off.
+    const ran = calculateReceiptPrice(null, 1, "online", 50, null, 80);
+    expect(ran).toMatchObject({ subtotalCents: 113_333, discountPercent: 50, discountCents: 56_667, totalCostCents: 56_666 });
+    // The same code on the booked hour: the discount follows the time, not a fixed amount.
+    expect(calculateReceiptPrice(null, 1, "online", 50).totalCostCents).toBe(42_500);
+    // Presenter 25% first, then the code's 10%, on 90 minutes ($1,275).
+    const both = calculateReceiptPrice(null, 1, "online", 10, 25, 90);
+    expect(both).toMatchObject({ presenterDiscountCents: 31_875, discountCents: 9_563, totalCostCents: 86_062 });
+  });
+
+  it("still applies to the one-hour minimum when the session ran short", () => {
+    expect(calculateReceiptPrice(null, 2, "online", 50, null, 25).totalCostCents).toBe(42_500);
+  });
+});
