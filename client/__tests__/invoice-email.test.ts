@@ -432,22 +432,21 @@ describe("emailInvoice", () => {
 });
 
 describe("billedTimeEmailDraft", () => {
-  it("says how far the session ran over and that billing it is discretionary", async () => {
+  it("says how far the session ran over", async () => {
     const { billedTimeEmailDraft } = await import("@/lib/invoiceEmail");
     const { invoice } = data();
     const draft = billedTimeEmailDraft({ invoice, requestedMinutes: 60, billedMinutes: 80 });
     expect(draft.subject).toBe("Updated invoice INV-2026-0007: Smith v. Jones | Texas Jury Study");
     expect(draft.note).toContain("booked for 1 hour and ran 1 hour 20 minutes");
-    expect(draft.note).toContain("at our discretion");
-    expect(draft.note).toContain("15 minutes or less over");
-    expect(draft.note).toContain("ran 20 minutes over");
+    expect(draft.note).not.toContain("discretion");
+    expect(draft.note).toContain("the additional 20 minutes");
     expect(draft.note).toContain("$1,700.00");
   });
 
   it("makes no overrun claim when the session didn't run over", async () => {
     const { billedTimeEmailDraft } = await import("@/lib/invoiceEmail");
     const draft = billedTimeEmailDraft({ invoice: data().invoice, requestedMinutes: 120, billedMinutes: 90 });
-    expect(draft.note).not.toContain("discretion");
+    expect(draft.note).not.toContain("additional");
     expect(draft.note).toContain("bill 1 hour 30 minutes");
   });
 });

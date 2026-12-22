@@ -254,8 +254,7 @@ export function billedTimeEmailDraft({
   const why =
     over > 0
       ? `Your focus group was booked for ${formatMinutes(requestedMinutes)} and ran ${formatMinutes(billedMinutes)}. ` +
-        `Billing for time beyond a booking is at our discretion, and as a courtesy we do not bill when a session runs ${OVERRUN_COURTESY_MINUTES} minutes or less over. ` +
-        `Because this session ran ${formatMinutes(over)} over, we have added that time to your invoice at your hourly rate.`
+        `We have added the additional ${formatMinutes(over)} to your invoice at your hourly rate.`
       : `Your invoice has been updated to bill ${formatMinutes(billedMinutes)} for your focus group.`;
   return {
     subject: `Updated invoice ${invoice.number}: ${invoice.caseTitle} | Texas Jury Study`,
