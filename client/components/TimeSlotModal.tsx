@@ -9,11 +9,13 @@ type Props = {
   onClose: () => void;
   /** While true, Escape and the close button do nothing, so a save isn't cut off. */
   busy?: boolean;
+  /** A wider dialog, for a form with long text. */
+  wide?: boolean;
   children: React.ReactNode;
 };
 
 /** The overlay used by the time slot dialogs. Escape closes it; a click outside doesn't, so a half-filled form isn't lost. */
-export default function TimeSlotModal({ title, description, onClose, busy = false, children }: Props) {
+export default function TimeSlotModal({ title, description, onClose, busy = false, wide = false, children }: Props) {
   const titleId = useId();
 
   useEffect(() => {
@@ -30,7 +32,7 @@ export default function TimeSlotModal({ title, description, onClose, busy = fals
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-5"
+        className={`w-full ${wide ? "max-w-2xl" : "max-w-md"} max-h-[90vh] overflow-y-auto rounded-xl bg-white p-6 shadow-xl space-y-5`}
       >
         <div className="flex items-start justify-between gap-4">
           <div>

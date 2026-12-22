@@ -111,6 +111,47 @@ describe("emailInvoice", () => {
     mocks.payments.mockResolvedValue([]);
   });
 
+  it("sends staff's subject and message, to the address they chose", async () => {
+    expect(
+      await emailInvoice(CASE_ID, {
+        to: "billing@firm.com",
+        subject: "Updated invoice",
+        note: "Your session ran <20> minutes over.\nThank you",
+      })
+    ).toEqual({ ok: true, sentTo: "billing@firm.com" });
+    const { to, subject, html } = mocks.sendEmail.mock.calls[0][0];
+    expect(to).toBe("billing@firm.com");
+    expect(subject).toBe("Updated invoice");
+    expect(html).toContain("Your session ran &lt;20&gt; minutes over.<br />Thank you");
+    expect(html).not.toContain("You are copied");
+  });
+
+  it("sends each person copied their own copy, naming who it went to", async () => {
+    expect(await emailInvoice(CASE_ID, { cc: ["Partner@firm.com", "partner@firm.com", "jane@firm.com"] })).toEqual({
+      ok: true,
+      sentTo: "jane@firm.com",
+    });
+    expect(mocks.sendEmail.mock.calls.map(([m]) => m.to)).toEqual(["jane@firm.com", "partner@firm.com"]);
+    expect(mocks.sendEmail.mock.calls[1][0].html).toContain("You are copied on this email, which was sent to jane@firm.com");
+    expect(mocks.sendEmail.mock.calls[1][0].attachments).toHaveLength(1);
+  });
+
+  it("says so when a copy fails after the firm's email went", async () => {
+    mocks.sendEmail.mockResolvedValueOnce({ id: "m-1", threadId: "t-1", attachments: 1 }).mockRejectedValueOnce(new Error("down"));
+    expect(await emailInvoice(CASE_ID, { cc: ["partner@firm.com"] })).toMatchObject({
+      ok: true,
+      warning: expect.stringContaining("partner@firm.com"),
+    });
+  });
+
+  it("refuses a bad address, a multi-line subject, or too many copies, and sends nothing", async () => {
+    expect(await emailInvoice(CASE_ID, { to: "not an email" })).toMatchObject({ ok: false });
+    expect(await emailInvoice(CASE_ID, { cc: ["a@b.com", "nope"] })).toMatchObject({ ok: false });
+    expect(await emailInvoice(CASE_ID, { subject: "Hi\r\nBcc: x@y.com" })).toMatchObject({ ok: false });
+    expect(await emailInvoice(CASE_ID, { cc: ["a@b.co", "b@b.co", "c@b.co", "d@b.co", "e@b.co", "f@b.co"] })).toMatchObject({ ok: false });
+    expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+
   it("emails the invoice to the address it's billed to, with the PDF attached", async () => {
     expect(await emailInvoice(CASE_ID)).toEqual({ ok: true, sentTo: "jane@firm.com" });
     expect(mocks.syncInvoice).toHaveBeenCalledWith(CASE_ID);
@@ -387,5 +428,26 @@ describe("emailInvoice", () => {
     expect(html).toContain("View Invoice Online");
     expect(html).not.toContain("View &amp; Pay Online");
     expect(html).toContain("Please pay it by");
+  });
+});
+
+describe("billedTimeEmailDraft", () => {
+  it("says how far the session ran over and that billing it is discretionary", async () => {
+    const { billedTimeEmailDraft } = await import("@/lib/invoiceEmail");
+    const { invoice } = data();
+    const draft = billedTimeEmailDraft({ invoice, requestedMinutes: 60, billedMinutes: 80 });
+    expect(draft.subject).toBe("Updated invoice INV-2026-0007: Smith v. Jones | Texas Jury Study");
+    expect(draft.note).toContain("booked for 1 hour and ran 1 hour 20 minutes");
+    expect(draft.note).toContain("at our discretion");
+    expect(draft.note).toContain("15 minutes or less over");
+    expect(draft.note).toContain("ran 20 minutes over");
+    expect(draft.note).toContain("$1,700.00");
+  });
+
+  it("makes no overrun claim when the session didn't run over", async () => {
+    const { billedTimeEmailDraft } = await import("@/lib/invoiceEmail");
+    const draft = billedTimeEmailDraft({ invoice: data().invoice, requestedMinutes: 120, billedMinutes: 90 });
+    expect(draft.note).not.toContain("discretion");
+    expect(draft.note).toContain("bill 1 hour 30 minutes");
   });
 });

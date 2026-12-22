@@ -9,6 +9,8 @@ import { revalidatePath } from "next/cache";
 import { syncInvoice, syncInvoiceQuietly } from "@/lib/invoiceData";
 import { closeOpenPayments } from "@/lib/invoicePaymentData";
 import { onlinePaymentEnabled } from "@/lib/stripe";
+import { billedTimeEmailDraft, invoicePayUrl } from "@/lib/invoiceEmail";
+import { billableMinutes } from "@/lib/receipt-pricing";
 
 // Every export here is an admin action, and starts with requireAdmin(): as server
 // actions they can be called by anyone signed in, with any case's id. RLS doesn't stop
@@ -174,8 +176,28 @@ export async function unapproveCaseAction(formData: FormData) {
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export type BilledTimeDraft = {
+  to: string;
+  subject: string;
+  note: string;
+  payUrl: string;
+  totalCents: number;
+  paidCents: number;
+  remainingCents: number;
+  /** Minutes billed beyond the booking; 0 or less when it didn't run over. */
+  overMinutes: number;
+};
+
 type BilledTimeResult =
-  | { ok: true; totalCents: number | null; remainingCents: number; refundDueCents: number; reopened: boolean }
+  | {
+      ok: true;
+      totalCents: number | null;
+      remainingCents: number;
+      refundDueCents: number;
+      reopened: boolean;
+      /** The email to review and send the firm, when the change leaves money to pay. */
+      draft: BilledTimeDraft | null;
+    }
   | { ok: false; error: string };
 
 /**
@@ -198,7 +220,7 @@ export async function setBilledTimeAction(caseId: string, minutes: number | null
 
   const { data: theCase, error: readError } = await supabaseAdmin
     .from("cases")
-    .select("id, admin_status, deleted_at, billed_minutes")
+    .select("id, admin_status, deleted_at, billed_minutes, hours_requested")
     .eq("id", caseId)
     .maybeSingle();
   if (readError) {
@@ -244,12 +266,27 @@ export async function setBilledTimeAction(caseId: string, minutes: number | null
   try {
     const synced = await syncInvoice(caseId, Date.now(), { allowReopen: true });
     const invoice = synced?.invoice ?? null;
+    const remainingCents = invoice && invoice.status !== "paid" && invoice.status !== "void" ? invoice.remainingCents : 0;
+    const requested = billableMinutes(theCase.hours_requested);
+    const billed = billableMinutes(theCase.hours_requested, minutes);
     return {
       ok: true,
       totalCents: invoice?.totalCents ?? null,
-      remainingCents: invoice && invoice.status !== "paid" && invoice.status !== "void" ? invoice.remainingCents : 0,
+      remainingCents,
       refundDueCents: synced?.refundDueCents ?? 0,
       reopened: synced?.reopened === true,
+      draft:
+        invoice && remainingCents > 0
+          ? {
+              to: invoice.billedTo.email ?? "",
+              ...billedTimeEmailDraft({ invoice, requestedMinutes: requested, billedMinutes: billed }),
+              payUrl: invoicePayUrl(caseId),
+              totalCents: invoice.totalCents,
+              paidCents: invoice.totalCents - remainingCents,
+              remainingCents,
+              overMinutes: billed - requested,
+            }
+          : null,
     };
   } catch (err) {
     console.error("[setBilledTimeAction] couldn't bring the invoice up to date:", err);
