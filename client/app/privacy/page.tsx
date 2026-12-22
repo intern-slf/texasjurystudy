@@ -144,6 +144,13 @@ const SECTIONS: Section[] = [
           <DataGroup label="Confidentiality agreement">
             Your electronic signature and the date you signed.
           </DataGroup>
+          <DataGroup label="Billing and payments">
+            Your invoices, the session time we bill you for (including how
+            long your session actually ran), the payments you make and any
+            refund we owe you. If you pay online, Stripe collects your card or
+            bank details; we keep only the card brand or bank name and the
+            last four digits.
+          </DataGroup>
         </div>
 
         <h3 className="pt-2 text-base font-semibold text-foreground">
@@ -343,6 +350,11 @@ const SECTIONS: Section[] = [
           </DataGroup>
           <DataGroup label="PayPal">
             Receives the payment we send to the username on your profile.
+          </DataGroup>
+          <DataGroup label="Stripe">
+            Processes the online payments attorneys and firms make on their
+            invoices, and any refunds. Stripe receives the payer&rsquo;s card
+            or bank details, name and email address, and the amount paid.
           </DataGroup>
           <DataGroup label="Google Workspace (Gmail)">
             Sends invitations, reminders, password resets and other

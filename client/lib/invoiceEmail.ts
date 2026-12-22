@@ -1,6 +1,6 @@
 import { emailWrapper, escHtml, sendEmail } from "@/lib/mail";
 import { SUPPORT_EMAIL } from "@/lib/legal-constants";
-import { INVOICE_STATUS_LABEL, invoiceAmountDueNow, invoiceCheckPayable, type InvoiceView } from "@/lib/invoice";
+import { INVOICE_STATUS_LABEL, invoiceCheckPayable, invoiceSummary, type InvoiceView } from "@/lib/invoice";
 import { formatCents } from "@/lib/receipt-pricing";
 import { formatDeadline } from "@/lib/slotBooking";
 import { formatCentralDate } from "@/lib/timezone";
@@ -18,6 +18,8 @@ import { onlinePaymentBlock } from "@/lib/invoicePayment";
  * is set up). Every value a firm typed is escaped.
  */
 
+type EmailPayment = Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode">;
+
 const appUrl = () => (process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000").replace(/\/$/, "");
 
 const LABEL = "margin:0 0 2px;font-size:11px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.08em;";
@@ -29,7 +31,7 @@ export function invoiceEmailSubject(invoice: Pick<InvoiceView, "number" | "caseT
 export function invoiceEmailHtml(
   caseId: string,
   invoice: InvoiceView,
-  payments: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode">[] | null = []
+  payments: EmailPayment[] | null = []
 ): string {
   const paid = invoice.status === "paid";
   const overdue = invoice.status === "overdue";
@@ -105,6 +107,30 @@ export function invoiceEmailHtml(
                   ? "Nothing is due yet: payment will be due on the day of your focus group, once it's scheduled."
                   : "";
 
+  const summary = invoiceSummary(invoice);
+  const amountRow = (label: string, value: string) => `
+      <tr>
+        <td style="padding:8px 0;font-size:15px;font-weight:700;color:#1e293b;">${label}</td>
+        <td style="padding:8px 0;text-align:right;font-size:15px;font-weight:700;color:#1e293b;">${value}</td>
+      </tr>`;
+  // The same order as the invoice page and PDF: total, each payment, total paid, then the balance due.
+  const summaryBlock = `
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 16px;">
+      ${amountRow("Invoice total", formatCents(invoice.totalCents))}
+      ${invoice.receipts
+        .map(
+          (r, i) => `
+      <tr>
+        <td style="padding:6px 0;font-size:14px;color:#1e293b;">${escHtml(r.label)}
+          <span style="display:block;font-size:12px;color:#64748b;">${[formatCentralDate(r.paidAt), r.method].filter(Boolean).map((part) => `${escHtml(part!)} · `).join("")}<a href="${appUrl()}/invoice/${encodeURIComponent(caseId)}/receipt/${i + 1}" style="color:#1e3a8a;">Receipt ${escHtml(r.number)}</a></span>
+        </td>
+        <td style="padding:6px 0;text-align:right;vertical-align:top;font-size:14px;font-weight:600;color:#1e293b;">-${formatCents(r.amountCents)}</td>
+      </tr>`
+        )
+        .join("")}
+      ${amountRow("Total paid", formatCents(summary.paidCents))}
+    </table>`;
+
   const checks = invoiceCheckPayable(invoice);
   const checksBlock = checks
     ? `
@@ -143,6 +169,15 @@ export function invoiceEmailHtml(
       ${rows}
     </table>
 
+    ${summaryBlock}
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#eff6ff;border-radius:6px;margin:0 0 24px;">
+      <tr>
+        <td style="padding:16px 20px;font-size:15px;font-weight:700;color:#2563eb;">${summary.due.label}</td>
+        <td style="padding:16px 20px;text-align:right;font-size:22px;font-weight:700;color:#2563eb;">${formatCents(summary.due.amountCents)}${
+          summary.due.note ? `<span style="display:block;font-size:11px;font-weight:500;color:#3b82f6;">${summary.due.note}</span>` : ""
+        }</td>
+      </tr>
+    </table>
     ${
       scheduleShown
         ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:6px;margin:0 0 16px;">
@@ -155,35 +190,9 @@ export function invoiceEmailHtml(
         <td style="padding:6px 20px;font-size:14px;color:#475569;">${invoice.depositPaid ? "Balance" : "70% balance"} <span style="color:#64748b;">${invoice.dueAt ? `(due ${escHtml(formatDeadline(invoice.dueAt))})` : "(due on focus-group day)"}</span></td>
         <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${balance}</td>
       </tr>
-      <tr>
-        <td style="padding:6px 20px 14px;font-size:14px;color:#475569;">Received so far</td>
-        <td style="padding:6px 20px 14px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${formatCents(invoice.paidCents)}</td>
-      </tr>
     </table>`
         : ""
     }
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#eff6ff;border-radius:6px;margin:0 0 24px;">
-      <tr>
-        <td style="padding:16px 20px;font-size:15px;font-weight:700;color:#2563eb;">${
-          paid
-            ? "Total paid"
-            : schedule
-              ? invoice.approved && !invoice.depositPaid && invoice.paidCents === 0
-                ? "30% deposit due now"
-                : invoice.depositPaid || invoice.paidCents > 0
-                  ? "Remaining balance"
-                  : "Invoice total"
-              : "Amount due"
-        }</td>
-        <td style="padding:16px 20px;text-align:right;font-size:22px;font-weight:700;color:#2563eb;">${
-          formatCents(invoiceAmountDueNow(invoice))
-        }${
-          invoiceAmountDueNow(invoice) !== invoice.totalCents
-            ? `<span style="display:block;font-size:11px;font-weight:500;color:#3b82f6;">Invoice total ${formatCents(invoice.totalCents)}</span>`
-            : ""
-        }</td>
-      </tr>
-    </table>
 ${checksBlock}
 
     <p style="margin:0 0 24px;font-size:14px;color:#475569;">
@@ -209,7 +218,7 @@ export async function sendInvoiceEmail(args: {
   caseId: string;
   invoice: InvoiceView;
   pdf: Uint8Array;
-  payments?: Pick<InvoicePaymentRow, "status" | "amount_cents" | "payment_type" | "livemode">[] | null;
+  payments?: EmailPayment[] | null;
 }): Promise<{ attached: boolean }> {
   const result = await sendEmail({
     to: args.to,

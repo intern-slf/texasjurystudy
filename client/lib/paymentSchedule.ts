@@ -134,8 +134,9 @@ export function summarizePayments(
     offlineCounts ||
     onlineDepositPaid ||
     onlineFullPaid ||
-    // A deposit is at least 30% of the invoice.
-    (succeeded.length > 0 && paidCents >= depositCents);
+    // A deposit is at least 30% of the invoice, however it arrived: online, or
+    // offline money kept from a paid case that reopened.
+    ((succeeded.length > 0 || (offlinePaidCents ?? 0) > 0) && paidCents >= depositCents);
   // Once received, the deposit is what actually arrived, not 30% of a total
   // that may have changed since: the online deposit rows, else the check.
   const onlineDepositCents = succeeded.reduce(

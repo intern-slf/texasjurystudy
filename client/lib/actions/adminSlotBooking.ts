@@ -265,6 +265,11 @@ export async function markDepositPaid(caseId: string): Promise<Result> {
   const invoice = (await syncInvoice(caseId))?.invoice;
   if (!invoice) return fail("This case has no invoice yet.");
   const depositCents = depositCentsFor(invoice.totalCents);
+  // Money already in (an online payment, or a check kept from a paid case that
+  // reopened) is at least the deposit: recording another would credit it twice.
+  if (invoice.depositPaid || invoice.paidCents >= depositCents) {
+    return fail("This case's deposit has already been received.");
+  }
 
   // A payment page the firm left open can't be paid now that a check is in
   // hand. If money is already on its way, wait for it instead of taking both.

@@ -242,8 +242,76 @@ const SECTIONS: Section[] = [
           <strong className="font-semibold text-foreground">$100</strong> for
           each demographic or eligibility filter you apply to narrow the panel.
           The app shows you a full breakdown before you confirm a case, and that
-          breakdown is the quote. Payment arrangements are handled directly with
-          our team.
+          breakdown is the quote for the session time you request.
+        </p>
+
+        <h3 className="pt-2 text-base font-semibold text-foreground">
+          Session time and what you are billed for
+        </h3>
+        <p>
+          Your quote is based on the hours you request, but you are billed for
+          the time your session actually runs:
+        </p>
+        <ul className="ml-5 list-disc space-y-1.5">
+          <li>
+            <strong className="font-semibold text-foreground">
+              One-hour minimum.
+            </strong>{" "}
+            Every session is billed for at least one hour, even if it ends
+            sooner.
+          </li>
+          <li>
+            <strong className="font-semibold text-foreground">
+              Billed to the minute.
+            </strong>{" "}
+            Beyond the first hour, session time is billed at your hourly rate,
+            prorated to the minute. A session that runs 1 hour 30 minutes is
+            billed as 1.5 hours.
+          </li>
+          <li>
+            <strong className="font-semibold text-foreground">
+              If your session runs longer than you requested,
+            </strong>{" "}
+            the extra time is billed at the same hourly rate. We record the
+            length of the session after it ends, update your invoice, and the
+            difference becomes due. This applies even if you had already paid
+            the invoice in full.
+          </li>
+          <li>
+            <strong className="font-semibold text-foreground">
+              If your session runs shorter than you requested,
+            </strong>{" "}
+            your invoice is reduced to the time it ran, subject to the one-hour
+            minimum. If you have already paid more than the reduced total, we
+            refund the difference to you.
+          </li>
+        </ul>
+        <p>
+          The length of a session is the time we record for it. The fee for
+          each filter does not change with the length of the session. Your
+          updated invoice, the session time it bills and every payment you have
+          made are shown on your case page.
+        </p>
+
+        <h3 className="pt-2 text-base font-semibold text-foreground">
+          Payment and refunds
+        </h3>
+        <p>
+          You can pay your invoice online by card or bank transfer, or by
+          check. Online payments are processed by Stripe; we do not see or
+          store your full card or bank account number. Depending on the plan
+          you choose, you pay a 30% deposit once your case is approved and the
+          balance on the day of your session, or the whole invoice once your
+          case is approved. Refunds of an overpayment are issued by our team
+          to your original payment method or by check, and are not automatic:
+          email{" "}
+          <a
+            href={`mailto:${SUPPORT_EMAIL}`}
+            className="font-medium text-primary underline underline-offset-4"
+          >
+            {SUPPORT_EMAIL}
+          </a>{" "}
+          if you are expecting one and have not received it.
         </p>
 
         <h3 className="pt-2 text-base font-semibold text-foreground">

@@ -7,10 +7,13 @@ import ReceiptPricingPreview from "@/components/ReceiptPricingPreview";
 import CaseDiscountControl from "@/components/CaseDiscountControl";
 import { getCaseDiscountState } from "@/lib/caseDiscountData";
 import { deliveryModeLabel } from "@/lib/case/deliveryMode";
-import { baseRatePerHourCents, formatCents } from "@/lib/receipt-pricing";
+import { baseRatePerHourCents, billableMinutes, formatCents } from "@/lib/receipt-pricing";
+import { formatMinutes } from "@/lib/case/paidTime";
+import BilledTimeControl from "@/components/BilledTimeControl";
 import CaseLineagePanel from "@/components/CaseLineagePanel";
 import CaseSessionsPanel from "@/components/CaseSessionsPanel";
 import CaseBookingPanel from "@/components/CaseBookingPanel";
+import CasePaymentsPanel from "@/components/CasePaymentsPanel";
 import BackButton from "@/components/BackButton";
 import EmailInvoiceButton from "@/components/EmailInvoiceButton";
 import { isInvoiceable } from "@/lib/invoice";
@@ -75,6 +78,7 @@ interface CaseInfo {
   preferred_day: string | null;
   number_of_attendees: number | null;
   hours_requested: number | null;
+  billed_minutes: number | null;
   case_documents: CaseDocument[];
   case_drive_links: DriveLinkRow[];
   session_cases?: CaseSessionRow[] | null;
@@ -109,6 +113,7 @@ export default async function AdminCaseDetailPage({
       drive_link,
       filters,
       hours_requested,
+      billed_minutes,
       admin_scheduled_at,
       requestee_id,
       user_id,
@@ -307,6 +312,13 @@ export default async function AdminCaseDetailPage({
               value: caseInfo.number_of_attendees?.toString(),
             },
             { label: "Hours Requested", value: caseInfo.hours_requested?.toString() },
+            {
+              label: "Time Billed",
+              value:
+                caseInfo.billed_minutes != null
+                  ? `${formatMinutes(billableMinutes(caseInfo.hours_requested, caseInfo.billed_minutes))} (ran ${formatMinutes(caseInfo.billed_minutes)})`
+                  : null,
+            },
             { label: "Preferred Day", value: caseInfo.preferred_day },
             {
               label: "Completion Timeframe",
@@ -451,9 +463,18 @@ export default async function AdminCaseDetailPage({
             </Link>
           </div>
         </div>
+        {invoiceable && (
+          <BilledTimeControl
+            key={caseInfo.billed_minutes ?? "requested"}
+            caseId={caseInfo.id}
+            hoursRequested={caseInfo.hours_requested}
+            billedMinutes={caseInfo.billed_minutes}
+          />
+        )}
         <ReceiptPricingPreview
           filters={caseInfo.filters}
           hoursRequested={caseInfo.hours_requested}
+          billedMinutes={caseInfo.billed_minutes}
           deliveryMode={caseInfo.delivery_mode}
           discountPercent={discountState?.discount?.percentOff ?? null}
           presenterDiscountPercent={presenterDiscountFor(caseInfo)}
@@ -467,6 +488,9 @@ export default async function AdminCaseDetailPage({
           />
         </ReceiptPricingPreview>
       </section>
+
+      {/* PAYMENTS: the invoice total, each payment, the balance due */}
+      {invoiceable && <CasePaymentsPanel caseId={caseInfo.id} />}
 
       {/* PARTICIPANT FILTERS */}
       <section className="bg-white p-5 rounded-xl border shadow-sm sm:p-8">

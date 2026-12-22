@@ -23,6 +23,8 @@ export interface ReceiptPriceBreakdown {
   /** Which rate produced `baseCostCents`. Surfaced so the receipt can name it. */
   deliveryMode: DeliveryMode;
   hours: number;
+  /** The time billed, in minutes: `hours` × 60. Not a whole hour once staff record a session that ran over. */
+  minutes: number;
   /** The per-hour rate this breakdown was built from. */
   baseRatePerHourCents: number;
   baseCostCents: number;
@@ -88,6 +90,22 @@ export function billableHours(hoursRequested?: number | null): number {
   return hoursRequested && hoursRequested > 0 ? hoursRequested : 1;
 }
 
+/** No focus group is billed for less than this, however short it ran. */
+export const MINIMUM_BILLED_MINUTES = 60;
+
+/**
+ * The minutes a case is billed for. Until staff record how long its focus
+ * group actually ran (cases.billed_minutes, 20261222), that is the hours the
+ * firm asked for. Once they do, it is that time to the minute, and never less
+ * than one hour: 25 minutes bills as 60, 1 hour 30 minutes as 90.
+ */
+export function billableMinutes(hoursRequested?: number | null, billedMinutes?: number | null): number {
+  if (billedMinutes != null && Number.isFinite(billedMinutes) && billedMinutes > 0) {
+    return Math.max(MINIMUM_BILLED_MINUTES, Math.round(billedMinutes));
+  }
+  return Math.round(billableHours(hoursRequested) * 60);
+}
+
 /**
  * The subtotal, both discounts and the total, from what the case costs before
  * them. The presenter discount comes off the subtotal first, then the promo
@@ -120,18 +138,23 @@ export function calculateReceiptPrice(
   /** The case's promo discount, a whole percentage off what the presenter discount leaves. Omitted, none. */
   discountPercent?: number | null,
   /** The presenter discount, a whole percentage off the subtotal first. Omitted, none. */
-  presenterDiscountPercent?: number | null
+  presenterDiscountPercent?: number | null,
+  /** How long the focus group actually ran, once staff record it (billableMinutes). Omitted, the hours asked for. */
+  billedMinutes?: number | null
 ): ReceiptPriceBreakdown {
   const mode = deliveryMode ? normalizeDeliveryMode(deliveryMode) : DEFAULT_DELIVERY_MODE;
   const ratePerHour = baseRatePerHourCents(mode);
-  const hours = billableHours(hoursRequested);
-  const baseCostCents = ratePerHour * hours;
+  const minutes = billableMinutes(hoursRequested, billedMinutes);
+  const hours = minutes / 60;
+  // Prorated to the minute, rounded to the nearest cent.
+  const baseCostCents = Math.round((ratePerHour * minutes) / 60);
   const filterItems: FilterLineItem[] = [];
 
   if (!filters) {
     return {
       deliveryMode: mode,
       hours,
+      minutes,
       baseRatePerHourCents: ratePerHour,
       baseCostCents,
       filterItems,
@@ -235,6 +258,7 @@ export function calculateReceiptPrice(
   return {
     deliveryMode: mode,
     hours,
+    minutes,
     baseRatePerHourCents: ratePerHour,
     baseCostCents,
     filterItems,

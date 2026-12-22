@@ -5,7 +5,6 @@ import { syncInvoice } from "@/lib/invoiceData";
 import { sendInvoiceEmail } from "@/lib/invoiceEmail";
 import { renderInvoicePdf } from "@/lib/invoicePdf";
 import { getInvoicePayments } from "@/lib/invoicePaymentData";
-import { invoicePaidWith, sameModeRows } from "@/lib/invoicePayment";
 
 // An admin action, so it starts with requireAdmin(): as a server action it can
 // be called by anyone signed in, with any arguments.
@@ -39,20 +38,16 @@ export async function emailInvoice(caseId: string): Promise<Result> {
   const to = invoice.billedTo.email;
   if (!to) return fail("The firm has no email address on file. Download the PDF and send it directly.");
 
-  // The schedule and the "paid with" line both depend on this. A failed read
-  // leaves the payment summary at its defaults, and the email doesn't offer
-  // online payment: a bank payment may be processing and `[]` would look like
-  // none is.
+  // A failed read means the email doesn't offer online payment: a bank payment
+  // may be processing and `[]` would look like none is.
   const payments = await getInvoicePayments(caseId).catch((err) => {
     console.error("[emailInvoice] couldn't read online payments:", err);
     return null;
   });
-  const paidWith =
-    invoice.status === "paid" ? invoicePaidWith(payments ? sameModeRows(payments) : null) : null;
 
   let pdf: Uint8Array;
   try {
-    pdf = await renderInvoicePdf(invoice, paidWith);
+    pdf = await renderInvoicePdf(invoice);
   } catch (err) {
     console.error("[emailInvoice] couldn't make the PDF:", err);
     return fail("Couldn't make the invoice PDF, so nothing was sent.");

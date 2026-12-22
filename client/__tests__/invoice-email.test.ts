@@ -22,7 +22,7 @@ function data({
   paymentPlan = "scheduled" as "deposit" | "full" | "scheduled",
   approved = true,
   depositPaidAt = null as string | null,
-  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full"; livemode: boolean }[],
+  payments = [] as NonNullable<Parameters<typeof invoiceView>[0]["payments"]>,
   withSlot = true,
 } = {}) {
   const content = invoiceContent({
@@ -120,7 +120,7 @@ describe("emailInvoice", () => {
     expect(subject).toBe("Invoice INV-2026-0007: Smith v. Jones | Texas Jury Study");
     expect(html).toContain("INV-2026-0007");
     expect(html).toContain("$1,700.00");
-    expect(html).toContain("Amount due");
+    expect(html).toContain("Balance due");
     expect(html).toContain("Unpaid");
     expect(html).toContain(`/invoice/${CASE_ID}`);
     expect(html).toContain("A PDF copy is attached");
@@ -217,14 +217,27 @@ describe("emailInvoice", () => {
     return false;
   };
 
-  it("says on a paid invoice's PDF what it was paid with", async () => {
-    mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
-    mocks.payments.mockResolvedValue([
-      { status: "expired", method_type: null, method_brand: null, method_last4: null, livemode: false },
-      { status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242", livemode: false },
-    ]);
+  it("lists each payment with its receipt on a paid invoice and its PDF", async () => {
+    const card = { status: "succeeded", livemode: false, method_type: "card", method_brand: "visa", method_last4: "4242" };
+    mocks.syncInvoice.mockResolvedValue(
+      data({
+        paymentPlan: "deposit",
+        paidAt: ct("2026-10-29", "16:00"),
+        payments: [
+          { ...card, payment_type: "deposit", amount_cents: 51000, succeeded_at: ct("2026-10-21", "16:00") },
+          { ...card, payment_type: "balance", amount_cents: 119000, succeeded_at: ct("2026-10-29", "16:00") },
+        ],
+      })
+    );
     expect(await emailInvoice(CASE_ID)).toEqual({ ok: true, sentTo: "jane@firm.com" });
-    expect(pdfHas("Visa ending in 4242")).toBe(true);
+    const { html } = mocks.sendEmail.mock.calls[0][0];
+    for (const text of ["-$510.00", "-$1,190.00", "Total paid", "Balance due", "$0.00"]) {
+      expect(html).toContain(text);
+      expect(pdfHas(text)).toBe(true);
+    }
+    expect(pdfHas("Oct 21, 2026 · Visa ending in 4242 · Receipt INV-2026-0007-1")).toBe(true);
+    expect(pdfHas("Oct 29, 2026 · Visa ending in 4242 · Receipt INV-2026-0007-2")).toBe(true);
+    expect(html).toContain(`/invoice/${CASE_ID}/receipt/2`);
   });
 
   it("still sends a paid invoice when its payments can't be read, without the line", async () => {
@@ -266,15 +279,14 @@ describe("emailInvoice", () => {
     expect(html).toContain("$1,190.00");
     expect(html).toContain("is due now");
     expect(html).toContain("30% deposit due now");
-    expect(html).toContain("Invoice total $1,700.00");
+    expect(html).toContain("Balance due $1,700.00");
     expect(html).toContain("You can pay online");
     // The section label is letter-spaced, so check the rows instead.
     expect(pdfHas("30% deposit due now")).toBe(true);
-    expect(pdfHas("Invoice total $1,700.00")).toBe(true);
+    expect(pdfHas("Balance due $1,700.00")).toBe(true);
     expect(pdfHas("30% deposit (due now)")).toBe(true);
     expect(pdfHas("70% balance (due Thu, Oct 29, 11:59 PM CT)")).toBe(true);
-    expect(pdfHas("Received so far")).toBe(true);
-    expect(pdfHas("Remaining balance")).toBe(true);
+    expect(pdfHas("Total paid")).toBe(true);
   });
 
   it("says the deposit is due when the case is approved, and offers no online payment yet", async () => {
@@ -299,11 +311,10 @@ describe("emailInvoice", () => {
     await emailInvoice(CASE_ID);
     const { html } = mocks.sendEmail.mock.calls[0][0];
     expect(html).toContain("Your deposit is received");
-    expect(html).toContain("Remaining balance");
+    expect(html).toContain("Balance due");
     expect(html).toContain("$1,190.00");
     expect(html).toContain("Deposit");
     expect(html).toContain("(received)");
-    expect(html).not.toContain("30% deposit");
     expect(pdfHas("Deposit (received)")).toBe(true);
     expect(pdfHas("Balance (due Thu, Oct 29, 11:59 PM CT)")).toBe(true);
   });

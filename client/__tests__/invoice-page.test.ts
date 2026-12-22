@@ -48,7 +48,7 @@ function data({
   paymentPlan = "scheduled" as "deposit" | "full" | "scheduled",
   approved = true,
   booking = {} as { deposit_paid_at?: string | null; slot?: typeof slot | null },
-  payments = [] as { amount_cents: number; status: string; payment_type: "deposit" | "balance" | "full"; livemode: boolean }[],
+  payments = [] as NonNullable<Parameters<typeof invoiceView>[0]["payments"]>,
   nowMs = Date.parse(ct("2026-10-22", "09:00")),
 } = {}) {
   return {
@@ -137,7 +137,7 @@ describe("invoice page", () => {
     expect(html).toContain("INV-2026-0007");
     expect(html).toContain("Jane Doe");
     expect(html).toContain("$1,700.00");
-    expect(html).toContain("Amount due");
+    expect(html).toContain("Balance due");
     expect(html).toContain("[print: Invoice INV-2026-0007 – Texas Jury Study]");
     expect(html).toContain(`/dashboard/requestee/${CASE_ID}`);
     expect(html).toContain("Please make checks payable to:");
@@ -210,8 +210,8 @@ describe("invoice page", () => {
       expect(html).toContain("70% balance");
       expect(html).toContain("Due Thu, Oct 29, 11:59 PM CT");
       expect(html).toContain("$1,190.00");
-      expect(html).toContain("Received so far");
-      expect(html).toContain("Remaining balance");
+      expect(html).toContain("Total paid");
+      expect(html).toContain("Balance due");
     });
 
     it("asks for the deposit once approved, before the focus group has a day", async () => {
@@ -243,11 +243,9 @@ describe("invoice page", () => {
       const html = await render();
       expect(html).toContain("Deposit");
       expect(html).toContain("Received");
-      expect(html).toContain("Remaining balance");
+      expect(html).toContain("Balance due");
       expect(html).toContain("$1,190.00");
       expect(html).toContain("Balance due");
-      // The 30/70 split no longer holds once the price moved after the deposit.
-      expect(html).not.toContain("30% deposit");
       expect(html).not.toContain("70% balance");
     });
 
@@ -257,7 +255,7 @@ describe("invoice page", () => {
       );
       const html = await render();
       expect(html).toContain("Received");
-      expect(html).toContain("Remaining balance");
+      expect(html).toContain("Balance due");
       expect(html).toContain("$1,190.00");
     });
   });
@@ -275,7 +273,7 @@ describe("invoice page", () => {
       mocks.syncInvoice.mockResolvedValue(data({ paymentPlan: "full", approved: false, booking: { slot: null } }));
       const html = await render();
       expect(html).not.toContain("Payment due now");
-      expect(html).toContain("Amount due");
+      expect(html).toContain("Balance due");
     });
   });
 
@@ -373,12 +371,26 @@ describe("invoice page", () => {
       expect(await render("done")).toContain("your payment was received");
     });
 
-    it("says what a paid invoice was paid with, even with online payment off", async () => {
-      mocks.syncInvoice.mockResolvedValue(data({ paidAt: ct("2026-10-21", "16:00") }));
-      mocks.payments.current = [{ status: "succeeded", method_type: "card", method_brand: "visa", method_last4: "4242", livemode: false }];
-      expect(await render()).toContain("Visa ending in 4242");
+    it("lists each payment with its receipt, then the total paid and balance due, even with online payment off", async () => {
       mocks.payOnline.current = false;
-      expect(await render()).toContain("Visa ending in 4242");
+      const card = { status: "succeeded", livemode: false, method_type: "card", method_brand: "visa", method_last4: "4242" };
+      mocks.syncInvoice.mockResolvedValue(
+        data({
+          paymentPlan: "deposit",
+          paidAt: ct("2026-10-29", "16:00"),
+          payments: [
+            { ...card, payment_type: "balance", amount_cents: 119000, succeeded_at: ct("2026-10-29", "16:00") },
+            { ...card, payment_type: "deposit", amount_cents: 51000, succeeded_at: ct("2026-10-21", "16:00") },
+          ],
+        })
+      );
+      const html = await render();
+      const order = ["Invoice total", "30% deposit", "-$510.00", "70% balance", "-$1,190.00", "Total paid", "Balance due", "$0.00"];
+      const at = order.map((text) => html.indexOf(text));
+      expect(at).not.toContain(-1);
+      expect(at).toEqual([...at].sort((a, b) => a - b));
+      expect(html).toContain("Visa ending in 4242");
+      expect(html).toContain(`href="/invoice/${CASE_ID}/receipt/2"`);
     });
 
     it("says nothing about a method on a paid invoice marked paid by hand", async () => {

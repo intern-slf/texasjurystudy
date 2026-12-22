@@ -1,4 +1,5 @@
 import { calculateReceiptPrice, formatCents } from "@/lib/receipt-pricing";
+import { formatMinutes } from "@/lib/case/paidTime";
 import { firmLabel, formatDeadline, paymentDueAt, type SlotBookingRow } from "@/lib/slotBooking";
 import { LEGAL_ENTITY, MAILING_ADDRESS, SUPPORT_EMAIL } from "@/lib/legal-constants";
 import {
@@ -19,7 +20,7 @@ import {
   type PaymentLedgerRow,
   type PaymentPlan,
 } from "@/lib/paymentSchedule";
-import { depositMarkerCounts, sameModeRows } from "@/lib/invoicePayment";
+import { depositMarkerCounts, paymentMethodLabel, sameModeRows, type InvoicePaymentRow } from "@/lib/invoicePayment";
 
 /**
  * The invoice a law firm gets for a case (app/invoice/[caseId]), kept in
@@ -47,6 +48,8 @@ export type InvoiceCase = {
   title: string;
   filters: CaseFilters | null;
   hours_requested: number | null;
+  /** How long the focus group actually ran, once staff record it; null bills the hours asked for (20261222). */
+  billed_minutes?: number | null;
   delivery_mode: string | null;
   admin_status: string | null;
   deleted_at: string | null;
@@ -116,7 +119,35 @@ export type InvoiceView = {
   remainingCents: number;
   /** A bank payment clearing, or a payment held for review. */
   underway: "processing" | "review" | null;
+  /** Money received beyond the invoice total, after its price fell: staff refund it by hand. 0 otherwise. */
+  overpaidCents: number;
+  /** Every payment received, oldest first. Each has its own receipt. */
+  receipts: PaymentReceipt[];
 };
+
+/**
+ * A payment received on an invoice, and the receipt for it. Our standard: one
+ * invoice per case for the whole amount, every payment listed against it, and
+ * a numbered receipt for each.
+ */
+export type PaymentReceipt = {
+  /** The invoice's number and the payment's place on it: "INV-2026-0026-1". */
+  number: string;
+  /** "30% deposit", "70% balance", "Payment in full". */
+  label: string;
+  paidAt: string | null;
+  /** "Visa ending in 9668"; for money an admin recorded, who recorded it. */
+  method: string | null;
+  amountCents: number;
+  /** What was left to pay on the invoice after this payment. */
+  balanceAfterCents: number;
+  /** Its invoice_payments row; null for money an admin recorded. */
+  paymentId: string | null;
+};
+
+type ViewPaymentRow = Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> & { livemode: boolean } & Partial<
+    Pick<InvoicePaymentRow, "id" | "succeeded_at" | "method_type" | "method_brand" | "method_last4">
+  >;
 
 type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
   /** A deposit paid by check, recorded by an admin. */
@@ -127,6 +158,8 @@ type Booking = Pick<SlotBookingRow, "held_since" | "paid_at"> & {
   deposit_cents?: number | null;
   /** Money received offline (by check) beyond a recorded deposit, kept when a paid case reopens (20261210). */
   offline_paid_cents?: number | null;
+  /** When that offline money was recorded as received: the Mark paid it came from (20261222). */
+  offline_paid_at?: string | null;
 };
 
 const DATE_WITH_YEAR: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", year: "numeric" };
@@ -138,33 +171,121 @@ export const INVOICE_STATUS_LABEL: Record<InvoiceStatus, string> = {
   void: "Void",
 };
 
-/** What the total is called, by where payment stands. Shared by the page and the PDF. */
-export function invoiceTotalLabel(
-  invoice: Pick<InvoiceView, "status"> & Partial<Pick<InvoiceView, "depositPaid" | "paidCents">>
-): string {
-  if (invoice.status === "paid") return "Total paid";
-  if (invoice.status === "void") return "Total (void)";
-  if (invoice.depositPaid || (invoice.paidCents ?? 0) > 0) return "Invoice total";
-  return "Amount due";
+/** What's left to pay: nothing once paid or void. */
+export function invoiceBalanceDue(invoice: Pick<InvoiceView, "status" | "remainingCents">): number {
+  return invoice.status === "paid" || invoice.status === "void" ? 0 : invoice.remainingCents;
 }
 
 /**
- * The amount the invoice asks for now: the deposit on the 30/70 plan before it
- * has arrived, the remaining balance after a payment, or the whole invoice.
- * Shared by the page, the email and the PDF so they all ask for the same money.
+ * The figures under the invoice's rows, in the order the page, the PDF and the
+ * email all show them: the invoice total, each payment (invoice.receipts), the
+ * total paid, then `due`, the highlighted box. That is the balance due, except
+ * while a 30% deposit is what's being asked for: then it's the deposit, with
+ * the whole balance noted beside it.
  */
-export function invoiceAmountDueNow(
+export function invoiceSummary(
   invoice: Pick<
     InvoiceView,
-    "status" | "approved" | "paymentPlan" | "totalCents" | "depositCents" | "depositPaid" | "paidCents" | "remainingCents"
+    "status" | "approved" | "paymentPlan" | "totalCents" | "depositCents" | "depositPaid" | "paidCents" | "remainingCents" | "receipts"
   >
-): number {
-  if (invoice.status === "paid" || invoice.status === "void") return invoice.totalCents;
-  if (invoice.paymentPlan === "deposit") {
-    if (invoice.depositPaid || invoice.paidCents > 0) return invoice.remainingCents;
-    if (invoice.approved) return invoice.depositCents;
+): { paidCents: number; due: { label: string; amountCents: number; note: string | null } } {
+  const paidCents = invoice.receipts.reduce((sum, r) => sum + r.amountCents, 0);
+  const balance = invoiceBalanceDue(invoice);
+  if (invoice.status === "void") return { paidCents, due: { label: "Balance due (void)", amountCents: 0, note: null } };
+  const depositDueNow =
+    invoice.status !== "paid" &&
+    invoice.paymentPlan === "deposit" &&
+    invoice.approved &&
+    !invoice.depositPaid &&
+    invoice.paidCents === 0;
+  return {
+    paidCents,
+    due: depositDueNow
+      ? { label: "30% deposit due now", amountCents: invoice.depositCents, note: `Balance due ${formatCents(balance)}` }
+      : { label: "Balance due", amountCents: balance, note: null },
+  };
+}
+
+/** Every payment received on the invoice, as receipts. The amounts add up to what has been received. */
+function paymentReceipts({
+  record,
+  booking,
+  payments,
+  depositCents,
+  balanceCents,
+  paidCents,
+}: {
+  record: InvoiceRecord;
+  booking: Booking | null;
+  /** This Stripe mode's rows. */
+  payments: ViewPaymentRow[];
+  depositCents: number;
+  balanceCents: number;
+  /** Payment rows and a check deposit, from summarizePayments. */
+  paidCents: number;
+}): PaymentReceipt[] {
+  const total = record.total_cents;
+  const received = payments
+    .filter((p) => p.status === "succeeded")
+    .map((p) => ({
+      kind: p.payment_type ?? "full",
+      paidAt: p.succeeded_at ?? null,
+      method: paymentMethodLabel({
+        method_type: p.method_type ?? null,
+        method_brand: p.method_brand ?? null,
+        method_last4: p.method_last4 ?? null,
+      }),
+      amountCents: p.amount_cents,
+      paymentId: p.id ?? null,
+    }));
+  const sum = () => received.reduce((cents, r) => cents + r.amountCents, 0);
+  // Money with no payment row: a check deposit an admin recorded, then
+  // whatever an admin's "Mark paid" covered.
+  const byAdmin = { method: `Recorded by ${LEGAL_ENTITY}`, paymentId: null };
+  // Offline money kept from a paid case whose price then changed is a payment
+  // of its own, not part of the check deposit.
+  const offlineCents = Math.max(0, booking?.offline_paid_cents ?? 0);
+  const checkDeposit = paidCents - sum() - offlineCents;
+  if (checkDeposit > 0) {
+    received.push({ ...byAdmin, kind: "deposit", paidAt: booking?.deposit_paid_at ?? null, amountCents: checkDeposit });
   }
-  return invoice.totalCents;
+  if (offlineCents > 0) {
+    received.push({
+      ...byAdmin,
+      kind: checkDeposit > 0 ? "balance" : "full",
+      paidAt: booking?.offline_paid_at ?? null,
+      amountCents: offlineCents,
+    });
+  }
+  const markedPaid = booking?.paid_at ? total - sum() : 0;
+  if (markedPaid > 0) {
+    received.push({
+      ...byAdmin,
+      kind: markedPaid === total ? "full" : "balance",
+      paidAt: booking!.paid_at,
+      amountCents: markedPaid,
+    });
+  }
+
+  const at = (iso: string | null) => (iso ? Date.parse(iso) : Number.MAX_SAFE_INTEGER);
+  received.sort((a, b) => at(a.paidAt) - at(b.paidAt));
+  let balance = total;
+  return received.map(({ kind, ...r }, i) => {
+    balance = Math.max(0, balance - r.amountCents);
+    const label =
+      kind === "deposit"
+        ? r.amountCents === depositCents
+          ? "30% deposit"
+          : "Deposit"
+        : kind === "balance"
+          ? r.amountCents === balanceCents
+            ? "70% balance"
+            : "Balance"
+          : r.amountCents === total
+            ? "Payment in full"
+            : "Payment";
+    return { ...r, number: `${record.invoice_number}-${i + 1}`, label, balanceAfterCents: balance };
+  });
 }
 
 /** The line at the foot of the invoice: where payment stands, and who to ask. Shared by the page and the PDF. */
@@ -172,8 +293,14 @@ export function invoiceFooterNote(
   invoice: Pick<
     InvoiceView,
     "status" | "dueAt" | "approved" | "paymentPlan" | "depositCents" | "balanceCents" | "depositPaid" | "remainingCents"
-  >
+  > &
+    Partial<Pick<InvoiceView, "overpaidCents">>
 ): string {
+  if (invoice.status === "paid" && (invoice.overpaidCents ?? 0) > 0) {
+    return `This invoice has been paid in full — thank you. You paid ${formatCents(
+      invoice.overpaidCents!
+    )} more than its final total, which ${LEGAL_ENTITY} refunds to you. Questions? Email ${SUPPORT_EMAIL}.`;
+  }
   if (invoice.status === "paid") return "This invoice has been paid in full — thank you.";
   if (invoice.status === "void") return `This invoice has been voided — nothing is owed. Questions? Email ${SUPPORT_EMAIL}.`;
   if (invoice.paymentPlan === "deposit") {
@@ -275,7 +402,8 @@ export function invoiceContent({
     theCase.hours_requested,
     theCase.delivery_mode,
     discountPercent,
-    presenterDiscountPercent
+    presenterDiscountPercent,
+    theCase.billed_minutes
   );
   const offline = breakdown.deliveryMode === "offline";
 
@@ -292,9 +420,13 @@ export function invoiceContent({
     {
       description: `${offline ? "In-person" : "Online"} focus group — ${theCase.title}`,
       details: [when, where].filter((d): d is string => !!d),
-      quantity: `${breakdown.hours} ${breakdown.hours === 1 ? "hour" : "hours"} × ${formatCents(
-        breakdown.baseRatePerHourCents
-      )}/hr`,
+      // "2 hours × $850.00/hr"; "1 hour 30 minutes × $850.00/hr" once the time
+      // billed is what the focus group ran, to the minute.
+      quantity: `${
+        breakdown.minutes % 60 === 0
+          ? `${breakdown.hours} ${breakdown.hours === 1 ? "hour" : "hours"}`
+          : formatMinutes(breakdown.minutes)
+      } × ${formatCents(breakdown.baseRatePerHourCents)}/hr`,
       amountCents: breakdown.baseCostCents,
     },
     ...breakdown.filterItems.map((item) => ({
@@ -362,12 +494,20 @@ export function sameContent(a: InvoiceContent, b: InvoiceContent): boolean {
  *   revise     unpaid, and the case has changed (or it was voided and the case is
  *               back, even after a deposit: payment freezes an invoice only while
  *               it stands)
- *   reopen     paid in full, and the price has gone UP since: the stored invoice
- *               is what was paid, so it opens again for the difference. A lower
- *               price on a paid case changes nothing (staff refund instead).
+ *   reopen     paid in full, and the price is now MORE than was received: the
+ *               invoice opens again for the difference
+ *   settle     the price is now covered by money already received. The invoice
+ *               takes the new price and is (or stays) paid; anything received
+ *               beyond it is a refund staff make by hand. Unpaid, that is a
+ *               price that fell to or below what came in. Paid, it is a price
+ *               change that what was received still covers.
  *   void       the case was rejected or archived, and the invoice is not fully paid
- *   none       nothing: no invoice is due yet, it's paid, it already matches, or
- *               the new total would be less than money already received
+ *   none       nothing: no invoice is due yet, it already matches, or it is
+ *               paid and this is not a price change
+ *
+ * A paid invoice only moves (reopen, settle) when `allowReopen` says this sync
+ * follows a deliberate price change: the firm saving its filters, or staff
+ * recording how long the focus group ran.
  */
 export function planInvoice({
   record,
@@ -381,28 +521,31 @@ export function planInvoice({
   content: InvoiceContent;
   theCase: Pick<InvoiceCase, "admin_status" | "deleted_at">;
   booking: Booking | null;
-  /** Money received so far: an invoice is never revised below it. */
+  /** Money received so far, as the payment rows and the booking record it. */
   paidCents?: number;
   /**
-   * Only the firm's own filter save may reopen a paid invoice. Any other sync
-   * (a page view) leaves a paid case alone, so a pricing change made since an
-   * old case was paid never bills it again.
+   * Only a deliberate price change may move a paid invoice. Any other sync (a
+   * page view) leaves a paid case alone, so a pricing change made since an old
+   * case was paid never bills it again.
    */
   allowReopen?: boolean;
-}): "issue" | "revise" | "reopen" | "void" | "none" {
+}): "issue" | "revise" | "reopen" | "settle" | "void" | "none" {
   if (!record) return isInvoiceable(theCase, booking) ? "issue" : "none";
   if (booking?.paid_at) {
-    return allowReopen && isInvoiceable(theCase, booking) && !record.voided_at && content.total_cents > record.total_cents
-      ? "reopen"
-      : "none";
+    if (!allowReopen || !isInvoiceable(theCase, booking) || record.voided_at) return "none";
+    // What a paid invoice says is what was received, unless its price has
+    // already fallen once: then the booking's records say more.
+    const received = Math.max(record.total_cents, paidCents);
+    if (content.total_cents > received) return "reopen";
+    return content.total_cents === record.total_cents ? "none" : "settle";
   }
   if (isCancelled(theCase)) return record.voided_at ? "none" : "void";
   // A voided invoice is revived once the case is billable again, even after a
   // deposit: the deposit was taken on a case that then went away, so the
   // restored invoice has to be re-issued before the balance can be collected.
   if (record.voided_at) return isInvoiceable(theCase, booking) ? "revise" : "none";
-  // Never revise an invoice below what has been received: staff sort out refunds.
-  if (content.total_cents < paidCents) return "none";
+  // Money already in covers the price as it is now: nothing is left to ask for.
+  if (paidCents > 0 && content.total_cents <= paidCents) return "settle";
   return sameContent(record, content) ? "none" : "revise";
 }
 
@@ -424,17 +567,16 @@ export function invoiceView({
   nowMs: number;
   paymentPlan?: PaymentPlan;
   approved?: boolean;
-  payments?: (Pick<PaymentLedgerRow, "amount_cents" | "status" | "payment_type"> & {
-    livemode: boolean;
-  })[];
+  payments?: ViewPaymentRow[];
 }): InvoiceView {
   const paidAt = booking?.paid_at ?? null;
   const due = !paidAt && !record.voided_at ? paymentDueAt({ slot, sessionDate: sessionTime?.sessionDate }) : null;
   // Only rows from this deployment's Stripe mode count: a sandbox payment
   // never pays a live invoice, nor a live one a sandbox's.
+  const modeRows = sameModeRows(payments);
   const summary = summarizePayments(
     record.total_cents,
-    sameModeRows(payments),
+    modeRows,
     depositMarkerCounts(booking),
     booking?.deposit_cents ?? null,
     booking?.offline_paid_cents ?? null
@@ -463,5 +605,14 @@ export function invoiceView({
     depositPaid: summary.depositPaid,
     remainingCents: summary.remainingCents,
     underway: summary.underway,
+    overpaidCents: record.voided_at ? 0 : Math.max(0, summary.paidCents - record.total_cents),
+    receipts: paymentReceipts({
+      record,
+      booking,
+      payments: modeRows,
+      depositCents: summary.depositCents,
+      balanceCents: summary.balanceCents,
+      paidCents: summary.paidCents,
+    }),
   };
 }
