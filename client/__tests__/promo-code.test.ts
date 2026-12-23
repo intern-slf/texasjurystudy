@@ -162,9 +162,14 @@ describe("the invoice", () => {
     expect(planInvoice({ record: record(10), content: content(10), theCase, booking: unpaid })).toBe("none");
   });
 
-  it("is left alone once paid, whatever the discount says now", () => {
+  it("is left alone once paid, except a price rise reopens it for the difference", () => {
     const paid = { held_since: "2026-10-20T15:00:00.000Z", paid_at: "2026-10-21T15:00:00.000Z" };
+    // A paid case's discount is locked, so only a filter save can raise its
+    // price: that save may reopen it, a page view never does.
+    expect(planInvoice({ record: record(10), content: content(null), theCase, booking: paid, allowReopen: true })).toBe("reopen");
     expect(planInvoice({ record: record(10), content: content(null), theCase, booking: paid })).toBe("none");
+    // A cheaper invoice stays frozen: staff sort out refunds.
+    expect(planInvoice({ record: record(10), content: content(20), theCase, booking: paid })).toBe("none");
   });
 });
 
@@ -270,5 +275,22 @@ describe("the admin's form", () => {
 
   it("refuses nothing at all", () => {
     expect(parsePromoCodeInput(null).ok).toBe(false);
+  });
+});
+
+describe("a promo code on a case billed for the time it ran", () => {
+  it("takes its percentage off the prorated price, after the presenter discount", () => {
+    // 1 hour booked, ran 1h20 online: $1,133.33, then 50% off.
+    const ran = calculateReceiptPrice(null, 1, "online", 50, null, 80);
+    expect(ran).toMatchObject({ subtotalCents: 113_333, discountPercent: 50, discountCents: 56_667, totalCostCents: 56_666 });
+    // The same code on the booked hour: the discount follows the time, not a fixed amount.
+    expect(calculateReceiptPrice(null, 1, "online", 50).totalCostCents).toBe(42_500);
+    // Presenter 25% first, then the code's 10%, on 90 minutes ($1,275).
+    const both = calculateReceiptPrice(null, 1, "online", 10, 25, 90);
+    expect(both).toMatchObject({ presenterDiscountCents: 31_875, discountCents: 9_563, totalCostCents: 86_062 });
+  });
+
+  it("still applies to the one-hour minimum when the session ran short", () => {
+    expect(calculateReceiptPrice(null, 2, "online", 50, null, 25).totalCostCents).toBe(42_500);
   });
 });

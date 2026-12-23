@@ -25,7 +25,8 @@ import { caseSessionTime, type CaseSessionRow } from "@/lib/case/caseSessionTime
 import { formatCentralDate, formatCentralDateTime, formatSessionDate } from "@/lib/timezone";
 import { CaseFilters } from "@/lib/filter-utils";
 import { deliveryModeLabel, isOffline } from "@/lib/case/deliveryMode";
-import { baseRatePerHourCents, formatCents } from "@/lib/receipt-pricing";
+import { baseRatePerHourCents, billableMinutes, formatCents } from "@/lib/receipt-pricing";
+import { formatMinutes } from "@/lib/case/paidTime";
 import {
   Calendar,
   Clock,
@@ -63,7 +64,7 @@ export default async function RequesteeCaseDetailPage({
     .select(`
       id, title, description, status, admin_status, schedule_status,
       scheduled_at, admin_scheduled_at, session_completion_timeframe, preferred_day,
-      documentation_type, filters, created_at, parent_case_id, hours_requested,
+      documentation_type, filters, created_at, parent_case_id, hours_requested, billed_minutes,
       case_type, focus_group_type, county, participants_from_county, delivery_mode,
       firm_presents,
       session_cases (start_time, end_time, sessions (session_date))
@@ -153,7 +154,9 @@ export default async function RequesteeCaseDetailPage({
         ? "Pay deposit (30%)"
         : nextKind === "balance"
           ? "Pay balance"
-          : invoice.paymentPlan === "full"
+          : invoice.paidCents > 0
+            ? "Pay remaining balance"
+            : invoice.paymentPlan === "full"
             ? "Pay in full"
             : "Pay invoice";
   }
@@ -261,6 +264,21 @@ export default async function RequesteeCaseDetailPage({
                   <Hourglass className="h-3.5 w-3.5" /> Hours Requested
                 </p>
                 <p className="text-sm font-semibold">{c.hours_requested as number}</p>
+              </div>
+            )}
+            {/* Once staff record how long the focus group ran, that is what the
+                invoice bills: to the minute, and never under one hour. */}
+            {c.billed_minutes != null && (
+              <div className="bg-white border rounded-xl p-4 space-y-1">
+                <p className="text-xs text-muted-foreground font-medium flex items-center gap-1">
+                  <Hourglass className="h-3.5 w-3.5" /> Time Billed
+                </p>
+                <p className="text-sm font-semibold">
+                  {formatMinutes(billableMinutes(c.hours_requested as number | null, c.billed_minutes as number))}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Your focus group ran {formatMinutes(c.billed_minutes as number)}.
+                </p>
               </div>
             )}
             {c.focus_group_type && (
@@ -410,6 +428,7 @@ export default async function RequesteeCaseDetailPage({
               <ReceiptPricingPreview
                 filters={filters}
                 hoursRequested={c.hours_requested}
+                billedMinutes={c.billed_minutes as number | null}
                 deliveryMode={c.delivery_mode as string | null}
                 discountPercent={discountState?.discount?.percentOff ?? null}
                 presenterDiscountPercent={presenterDiscountFor(c)}

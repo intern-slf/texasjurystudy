@@ -2,6 +2,7 @@ import { emailWrapper, escHtml, sendEmail } from "@/lib/mail";
 import { SUPPORT_EMAIL } from "@/lib/legal-constants";
 import { INVOICE_STATUS_LABEL, invoiceCheckPayable, invoiceSummary, type InvoiceView } from "@/lib/invoice";
 import { formatCents } from "@/lib/receipt-pricing";
+import { formatMinutes } from "@/lib/case/paidTime";
 import { formatDeadline } from "@/lib/slotBooking";
 import { formatCentralDate } from "@/lib/timezone";
 import { invoicePdfFileName } from "@/lib/invoicePdf";
@@ -31,8 +32,19 @@ export function invoiceEmailSubject(invoice: Pick<InvoiceView, "number" | "caseT
 export function invoiceEmailHtml(
   caseId: string,
   invoice: InvoiceView,
-  payments: EmailPayment[] | null = []
+  payments: EmailPayment[] | null = [],
+  { note, copyOf }: { note?: string; copyOf?: string } = {}
 ): string {
+  // Staff-typed, so escaped; its line breaks are kept.
+  const noteBlock = note?.trim()
+    ? `
+    <div style="margin:0 0 24px;padding:16px 20px;background-color:#f8fafc;border-left:3px solid #ad8a37;border-radius:4px;font-size:15px;line-height:1.55;color:#334155;">
+      ${escHtml(note.trim()).replace(/\r?\n/g, "<br />")}
+    </div>`
+    : "";
+  const copyBlock = copyOf
+    ? `<p style="margin:0 0 16px;font-size:12px;color:#64748b;">You are copied on this email, which was sent to ${escHtml(copyOf)}.</p>`
+    : "";
   const paid = invoice.status === "paid";
   const overdue = invoice.status === "overdue";
   // The payment the firm can make from this email: the deposit once approved,
@@ -142,11 +154,11 @@ export function invoiceEmailHtml(
     : "";
 
   return emailWrapper(`
-    <h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1e3a8a;">Your Invoice from Texas Jury Study</h2>
+    ${copyBlock}<h2 style="margin:0 0 8px;font-size:22px;font-weight:700;color:#1e3a8a;">Your Invoice from Texas Jury Study</h2>
     <p style="margin:0 0 20px;font-size:15px;color:#475569;">
       Here is the invoice for your focus group, <strong>${escHtml(invoice.caseTitle)}</strong>, billed to ${escHtml(invoice.billedTo.name)}. A PDF copy is attached.
     </p>
-
+${noteBlock}
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;margin:0 0 24px;">
       <tr>
         ${facts
@@ -183,11 +195,11 @@ export function invoiceEmailHtml(
         ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e2e8f0;border-radius:6px;margin:0 0 16px;">
       <tr><td colspan="2" style="padding:12px 20px 4px;${LABEL}">Payment schedule</td></tr>
       <tr>
-        <td style="padding:6px 20px;font-size:14px;color:#475569;">30% deposit <span style="color:#64748b;">${invoice.depositPaid ? "(received)" : invoice.approved ? "(due now)" : "(due when approved)"}</span></td>
+        <td style="padding:6px 20px;font-size:14px;color:#475569;">${invoice.depositPaid ? "Deposit" : "30% deposit"} <span style="color:#64748b;">${invoice.depositPaid ? "(received)" : invoice.approved ? "(due now)" : "(due when approved)"}</span></td>
         <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${deposit}</td>
       </tr>
       <tr>
-        <td style="padding:6px 20px;font-size:14px;color:#475569;">70% balance <span style="color:#64748b;">${invoice.dueAt ? `(due ${escHtml(formatDeadline(invoice.dueAt))})` : "(due on focus-group day)"}</span></td>
+        <td style="padding:6px 20px;font-size:14px;color:#475569;">${invoice.depositPaid ? "Balance" : "70% balance"} <span style="color:#64748b;">${invoice.dueAt ? `(due ${escHtml(formatDeadline(invoice.dueAt))})` : "(due on focus-group day)"}</span></td>
         <td style="padding:6px 20px;text-align:right;font-size:14px;font-weight:600;color:#1e293b;">${balance}</td>
       </tr>
     </table>`
@@ -212,6 +224,48 @@ ${checksBlock}
   `);
 }
 
+/** Where the firm views and pays the invoice: the link the email's button opens. */
+export function invoicePayUrl(caseId: string): string {
+  return `${appUrl()}/invoice/${encodeURIComponent(caseId)}`;
+}
+
+/**
+ * Billing time beyond a booking is at staff's discretion; overruns of this many
+ * minutes or fewer are normally not billed. A guide for staff, not enforced.
+ */
+export const OVERRUN_COURTESY_MINUTES = 15;
+
+/**
+ * The email staff review after changing the time a case is billed for: a
+ * subject and a note saying why the invoice changed. Staff can edit both.
+ */
+export function billedTimeEmailDraft({
+  invoice,
+  requestedMinutes,
+  billedMinutes,
+}: {
+  invoice: Pick<InvoiceView, "number" | "caseTitle" | "billedTo" | "totalCents" | "remainingCents">;
+  requestedMinutes: number;
+  /** The time now billed, after the one-hour minimum. */
+  billedMinutes: number;
+}): { subject: string; note: string } {
+  const over = billedMinutes - requestedMinutes;
+  const due = formatCents(invoice.remainingCents);
+  const why =
+    over > 0
+      ? `Your focus group was booked for ${formatMinutes(requestedMinutes)} and ran ${formatMinutes(billedMinutes)}. ` +
+        `We have added the additional ${formatMinutes(over)} to your invoice at your hourly rate.`
+      : `Your invoice has been updated to bill ${formatMinutes(billedMinutes)} for your focus group.`;
+  return {
+    subject: `Updated invoice ${invoice.number}: ${invoice.caseTitle} | Texas Jury Study`,
+    note:
+      `Hello ${invoice.billedTo.name},\n\n${why}\n\n` +
+      `Your invoice total is now ${formatCents(invoice.totalCents)}, and ${due} is left to pay. ` +
+      `You can pay it online from the button at the bottom of this email, or by check.\n\n` +
+      `If you have any questions about this, just reply to this email.\n\nThank you,\nTexas Jury Study`,
+  };
+}
+
 /** Sends it with `pdf` attached. Returns whether the mailer attached it (an older one sends without). */
 export async function sendInvoiceEmail(args: {
   to: string;
@@ -219,11 +273,17 @@ export async function sendInvoiceEmail(args: {
   invoice: InvoiceView;
   pdf: Uint8Array;
   payments?: EmailPayment[] | null;
+  /** Replaces the usual subject. */
+  subject?: string;
+  /** A message from staff, shown above the invoice. */
+  note?: string;
+  /** Set on a copy: the address the original went to. */
+  copyOf?: string;
 }): Promise<{ attached: boolean }> {
   const result = await sendEmail({
     to: args.to,
-    subject: invoiceEmailSubject(args.invoice),
-    html: invoiceEmailHtml(args.caseId, args.invoice, args.payments),
+    subject: args.subject?.trim() || invoiceEmailSubject(args.invoice),
+    html: invoiceEmailHtml(args.caseId, args.invoice, args.payments, { note: args.note, copyOf: args.copyOf }),
     attachments: [
       {
         filename: invoicePdfFileName(args.invoice),

@@ -33,6 +33,7 @@ export default function PayInvoiceButton({
   amountLabel,
   kind = "full",
   placement = "toolbar",
+  label,
 }: {
   caseId: string;
   amountLabel: string;
@@ -40,6 +41,8 @@ export default function PayInvoiceButton({
   kind?: PaymentKind;
   /** toolbar: small, at the top right. footer: larger, centered under the invoice. */
   placement?: "toolbar" | "footer";
+  /** Replaces the usual "Pay in full" / "Pay balance" wording when given. */
+  label?: string;
 }) {
   const footer = placement === "footer";
   const [pending, startTransition] = useTransition();
@@ -87,7 +90,7 @@ export default function PayInvoiceButton({
         onFocus={warmUp}
       >
         <CreditCard className="h-4 w-4" aria-hidden="true" />
-        {busy ? "Opening secure checkout…" : `${PAY_LABEL[kind]} — ${amountLabel}`}
+        {busy ? "Opening secure checkout…" : `${label ?? PAY_LABEL[kind]} — ${amountLabel}`}
       </Button>
     </div>
   );

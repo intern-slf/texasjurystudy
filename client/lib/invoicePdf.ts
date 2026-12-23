@@ -429,11 +429,13 @@ export async function renderInvoicePdf(invoice: InvoiceView): Promise<Uint8Array
     pen.text("PAYMENT SCHEDULE", MARGIN, top, { size: 8, font: bold, color: C.slate500, spacing: 1.1 });
     const rows: Array<[string, string]> = [
       [
-        `30% deposit (${invoice.depositPaid ? "received" : invoice.approved ? "due now" : "due when approved"})`,
+        invoice.depositPaid
+          ? "Deposit (received)"
+          : `30% deposit (${invoice.approved ? "due now" : "due when approved"})`,
         formatCents(invoice.depositCents),
       ],
       [
-        `70% balance (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
+        `${invoice.depositPaid ? "Balance" : "70% balance"} (${invoice.dueAt ? `due ${formatDeadline(invoice.dueAt)}` : "due on focus-group day"})`,
         formatCents(invoice.balanceCents),
       ],
     ];

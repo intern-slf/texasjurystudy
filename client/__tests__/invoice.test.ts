@@ -136,7 +136,7 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
     ["no invoice, case rejected", null, aCase({ admin_status: "rejected" }), unpaid, contentFor(), "none"],
     ["unpaid, unchanged", aRecord(), aCase(), unpaid, contentFor(), "none"],
     ["unpaid, case changed", aRecord(), aCase(), unpaid, changed, "revise"],
-    ["paid, case changed: frozen", aRecord(), aCase(), paid, changed, "none"],
+    ["paid, price up, page view: stays paid", aRecord(), aCase(), paid, changed, "none"],
     ["unpaid, case rejected", aRecord(), aCase({ admin_status: "rejected" }), unpaid, contentFor(), "void"],
     ["unpaid, case archived", aRecord(), aCase({ deleted_at: heldSince }), null, contentFor(), "void"],
     ["paid, case rejected: stays paid", aRecord(), aCase({ admin_status: "rejected" }), paid, contentFor(), "none"],
@@ -148,30 +148,115 @@ describe("planInvoice: issue, revise while unpaid, void, freeze once paid", () =
 
   it("voids a cancelled case even after a deposit, unless it is already voided or fully paid", () => {
     const cancelled = aCase({ admin_status: "rejected" });
-    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: unpaid, paymentMade: true })).toBe("void");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: unpaid, paidCents: 51000 })).toBe("void");
     expect(
       planInvoice({
         record: aRecord(contentFor(), { voided_at: heldSince }),
         content: contentFor(),
         theCase: cancelled,
         booking: unpaid,
-        paymentMade: true,
+        paidCents: 51000,
       })
     ).toBe("none");
-    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: paid, paymentMade: true })).toBe("none");
-    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: aCase(), booking: unpaid, paymentMade: true })).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: cancelled, booking: paid, paidCents: 51000 })).toBe("none");
+    expect(planInvoice({ record: aRecord(), content: contentFor(), theCase: aCase(), booking: unpaid, paidCents: 0 })).toBe("none");
   });
 
   it("revives a voided invoice when its case is restored, even after a deposit", () => {
     const voided = aRecord(contentFor(), { voided_at: heldSince });
     const approvedAgain = aCase();
     const stillRejected = aCase({ admin_status: "rejected" });
-    expect(planInvoice({ record: voided, content: contentFor(), theCase: approvedAgain, booking: unpaid, paymentMade: true })).toBe("revise");
-    expect(planInvoice({ record: voided, content: contentFor(), theCase: stillRejected, booking: unpaid, paymentMade: true })).toBe("none");
+    expect(planInvoice({ record: voided, content: contentFor(), theCase: approvedAgain, booking: unpaid, paidCents: 51000 })).toBe("revise");
+    expect(planInvoice({ record: voided, content: contentFor(), theCase: stillRejected, booking: unpaid, paidCents: 51000 })).toBe("none");
   });
 
-  it("still freezes an invoice that stands once a payment is made", () => {
-    expect(planInvoice({ record: aRecord(), content: changed, theCase: aCase(), booking: unpaid, paymentMade: true })).toBe("none");
+  it("follows a price rise after a deposit, crediting what was paid", () => {
+    const record = aRecord(contentFor(), { total_cents: 85_000 });
+    const content = { ...contentFor(), total_cents: 115_000 };
+    expect(planInvoice({ record, content, theCase: aCase(), booking: unpaid, paidCents: 25_500 })).toBe("revise");
+  });
+
+  it("settles an unpaid invoice once money already received covers its price", () => {
+    const record = aRecord(contentFor(), { total_cents: 85_000 });
+    // Below what came in: it takes the new price and is paid; the rest is a refund.
+    const lower = { ...contentFor(), total_cents: 20_000 };
+    expect(planInvoice({ record, content: lower, theCase: aCase(), booking: unpaid, paidCents: 25_500 })).toBe("settle");
+    // Exactly what came in (a reopened case whose change was undone): paid, not stuck unpaid with $0 left.
+    const same = { ...contentFor(), total_cents: 85_000 };
+    expect(planInvoice({ record, content: same, theCase: aCase(), booking: unpaid, paidCents: 85_000 })).toBe("settle");
+    // Nothing received: an ordinary revision, even to a lower price.
+    expect(planInvoice({ record, content: lower, theCase: aCase(), booking: unpaid, paidCents: 0 })).toBe("revise");
+  });
+
+  it("moves a paid invoice only on a deliberate price change, and reopens only above what was received", () => {
+    const paidBooking = { held_since: heldSince, paid_at: ct("2026-10-21", "16:00") };
+    const record = aRecord(contentFor(), { total_cents: 115_000 });
+    const at = (total_cents: number) => ({ ...contentFor(), total_cents });
+    const plan = (content: InvoiceContent, extra: { paidCents?: number; allowReopen?: boolean } = {}) =>
+      planInvoice({ record, content, theCase: aCase(), booking: paidBooking, ...extra });
+    // A lower price keeps it paid and restates it: the difference is a refund.
+    expect(plan(at(85_000), { allowReopen: true })).toBe("settle");
+    expect(plan(at(85_000))).toBe("none");
+    // Its price fell once already ($1,150 received, now says $850). Back up to
+    // $1,000 is still covered; only above $1,150 does it reopen.
+    const lowered = aRecord(contentFor(), { total_cents: 85_000 });
+    const again = (total: number) =>
+      planInvoice({ record: lowered, content: at(total), theCase: aCase(), booking: paidBooking, paidCents: 115_000, allowReopen: true });
+    expect(again(100_000)).toBe("settle");
+    expect(again(115_000)).toBe("settle");
+    expect(again(125_000)).toBe("reopen");
+  });
+
+  it("bills the time a focus group ran, to the minute and never under an hour", () => {
+    const price = (billed_minutes: number | null) => contentFor(aCase({ hours_requested: 1, billed_minutes }));
+    expect(price(null).total_cents).toBe(85_000);
+    expect(price(25).total_cents).toBe(85_000);
+    expect(price(25).lines[0].quantity).toBe("1 hour × $850.00/hr");
+    expect(price(90).total_cents).toBe(127_500);
+    expect(price(90).lines[0].quantity).toBe("1 hour 30 minutes × $850.00/hr");
+    // 97 minutes at $850/hr is $1,374.1666…, to the nearest cent.
+    expect(price(97).total_cents).toBe(137_417);
+    // Two hours asked for, 75 minutes run: the time it ran.
+    expect(contentFor(aCase({ hours_requested: 2, billed_minutes: 75 })).total_cents).toBe(106_250);
+    // In person, at $1,500/hr.
+    expect(contentFor(aCase({ hours_requested: 1, billed_minutes: 90, delivery_mode: "offline" })).total_cents).toBe(225_000);
+  });
+
+  it("reopens a paid invoice when the price goes up, and only then", () => {
+    const paidBooking = { held_since: heldSince, paid_at: ct("2026-10-21", "16:00") };
+    const record = aRecord(contentFor(aCase({ hours_requested: 1 })), { total_cents: 85_000 });
+    // Three added filters take the one-hour price from $850 to $1,150.
+    const raised = contentFor(aCase({ hours_requested: 1, filters: FILTERS }));
+    expect(raised.total_cents).toBe(115_000);
+    expect(planInvoice({ record, content: raised, theCase: aCase(), booking: paidBooking, allowReopen: true })).toBe("reopen");
+    // Only the firm's filter save may reopen: a page view leaves a paid case alone.
+    expect(planInvoice({ record, content: raised, theCase: aCase(), booking: paidBooking })).toBe("none");
+    // A lower price on a page view changes nothing.
+    expect(
+      planInvoice({
+        record,
+        content: { ...contentFor(aCase({ hours_requested: 1 })), total_cents: 80_000 },
+        theCase: aCase(),
+        booking: paidBooking,
+      })
+    ).toBe("none");
+    // A voided paid invoice stays void.
+    expect(
+      planInvoice({
+        record: aRecord(contentFor(aCase({ hours_requested: 1 })), { total_cents: 85_000, voided_at: heldSince }),
+        content: raised,
+        theCase: aCase(),
+        booking: paidBooking,
+      })
+    ).toBe("none");
+  });
+
+  it("freezes the invoice once the case is fully paid", () => {
+    const record = aRecord();
+    const cheaper = { ...contentFor(), total_cents: 160_000 };
+    expect(
+      planInvoice({ record, content: cheaper, theCase: aCase(), booking: paid, paidCents: 170_000 })
+    ).toBe("none");
   });
 
   it("compares lines field by field, whatever order the database returns their keys in", () => {
@@ -430,6 +515,7 @@ const db = vi.hoisted(() => ({
   caseRow: null as Record<string, unknown> | null,
   invoice: null as Record<string, unknown> | null,
   booking: null as Record<string, unknown> | null,
+  payments: [] as Record<string, unknown>[],
   rpc: vi.fn(),
   updates: [] as Record<string, unknown>[],
 }));
@@ -438,6 +524,7 @@ vi.mock("@/lib/supabase/admin", () => {
   const read = (table: string) => {
     if (table === "cases") return db.caseRow;
     if (table === "invoices") return db.invoice;
+    if (table === "invoice_payments") return db.payments;
     if (table === "confidentiality_agreements_requestee") return { first_name: "Jane", last_name: "Doe" };
     if (table === "roles") return { email: "jane@firm.com" };
     return null;
@@ -445,14 +532,29 @@ vi.mock("@/lib/supabase/admin", () => {
   return {
     supabaseAdmin: {
       from: (table: string) => ({
-        select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: read(table), error: null }) }) }),
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({ data: read(table), error: null }),
+            // Awaited directly for the payment rows, which are a list.
+            then: (resolve: (v: { data: unknown; error: null }) => unknown) =>
+              Promise.resolve({ data: read(table), error: null }).then(resolve),
+          }),
+        }),
         update: (changes: Record<string, unknown>) => {
           db.updates.push(changes);
-          return {
-            eq: () => ({
-              select: () => ({ single: async () => ({ data: { ...db.invoice, ...changes }, error: null }) }),
+          const result = { data: { ...db.invoice, ...changes }, error: null };
+          const chain = {
+            eq: () => chain,
+            is: () => chain,
+            select: () => ({
+              single: async () => result,
+              // Awaited directly by a booking update that asks which rows it changed.
+              then: (resolve: (v: { data: unknown[]; error: null }) => unknown) =>
+                Promise.resolve({ data: [{ case_id: CASE_ID }], error: null }).then(resolve),
             }),
+            then: (resolve: (v: typeof result) => unknown) => Promise.resolve(result).then(resolve),
           };
+          return chain;
         },
       }),
       rpc: (fn: string, args: Record<string, unknown>) => ({
@@ -464,6 +566,14 @@ vi.mock("@/lib/supabase/admin", () => {
     },
   };
 });
+const mail = vi.hoisted(() => ({
+  sendEmail: vi.fn<(email: { to: string; subject: string; html: string }) => Promise<object>>(async () => ({})),
+}));
+vi.mock("@/lib/mail", () => ({
+  sendEmail: mail.sendEmail,
+  emailWrapper: (html: string) => html,
+  escHtml: (s: string) => s,
+}));
 vi.mock("@/lib/slotBookingData", () => ({
   getBookingsForCases: async () => new Map(db.booking ? [[CASE_ID, { ...db.booking, slot }]] : []),
 }));
@@ -481,13 +591,15 @@ describe("syncInvoice", () => {
     db.caseRow = row();
     db.invoice = null;
     db.booking = { case_id: CASE_ID, slot_id: "slot-1", held_since: heldSince, paid_at: null };
+    db.payments = [];
     db.rpc.mockReset();
     db.updates = [];
+    mail.sendEmail.mockClear();
   });
 
-  async function sync() {
+  async function sync(opts: { allowReopen?: boolean } = {}) {
     const { syncInvoice } = await import("@/lib/invoiceData");
-    return syncInvoice(CASE_ID, NOW);
+    return syncInvoice(CASE_ID, NOW, opts);
   }
 
   it("issues a billed case's invoice through issue_invoice, dated when the time was held", async () => {
@@ -537,6 +649,125 @@ describe("syncInvoice", () => {
     expect(result?.invoice).toMatchObject({ status: "paid", totalCents: 170_000 });
   });
 
+  it("reopens a paid case when a price rise leaves a difference, keeping offline money as credit", async () => {
+    const paidAt = ct("2026-10-21", "16:00");
+    db.caseRow = row({ hours_requested: 1, filters: FILTERS });
+    db.invoice = aRecord(contentFor(aCase({ hours_requested: 1 })), { total_cents: 85_000 });
+    // Paid by check: no payment rows, so the whole frozen total is offline money.
+    db.booking = {
+      case_id: CASE_ID,
+      slot_id: "slot-1",
+      held_since: heldSince,
+      paid_at: paidAt,
+      paid_by: "admin-1",
+      deposit_paid_at: null,
+      offline_paid_cents: null,
+    };
+
+    // A page view never reopens a paid case, even with the price up.
+    expect((await sync())?.reopened).toBeUndefined();
+    expect(db.updates).toHaveLength(0);
+
+    const result = await sync({ allowReopen: true });
+
+    expect(db.updates[0]).toMatchObject({
+      paid_at: null,
+      paid_by: null,
+      offline_paid_cents: 85_000,
+      updated_at: new Date(NOW).toISOString(),
+    });
+    expect(db.updates[1]).toMatchObject({ total_cents: 115_000, revised_at: new Date(NOW).toISOString() });
+    expect(result?.reopened).toBe(true);
+    expect(result?.invoice).toMatchObject({
+      status: "unpaid",
+      totalCents: 115_000,
+      paidCents: 85_000,
+      remainingCents: 30_000,
+    });
+  });
+
+  it("credits a sandbox-blind reopen nothing offline when the money was an online payment in the other Stripe mode", async () => {
+    db.caseRow = row({ hours_requested: 1, filters: FILTERS });
+    db.invoice = aRecord(contentFor(aCase({ hours_requested: 1 })), { total_cents: 85_000 });
+    db.booking = { case_id: CASE_ID, slot_id: "slot-1", held_since: heldSince, paid_at: ct("2026-10-21", "16:00") };
+    // Paid by card on the live site; this deployment (tests run as the sandbox) can't count it.
+    db.payments = [{ id: "p1", amount_cents: 85_000, status: "succeeded", payment_type: "full", livemode: true }];
+    await sync({ allowReopen: true });
+    expect(db.updates[0]).toMatchObject({ paid_at: null });
+    expect(db.updates[0]).not.toHaveProperty("offline_paid_cents");
+  });
+
+  it("bills a paid case for a focus group that ran over, and tells staff", async () => {
+    db.caseRow = row({ hours_requested: 1, billed_minutes: 90 });
+    db.invoice = aRecord(contentFor(aCase({ hours_requested: 1 })), { total_cents: 85_000 });
+    db.booking = { case_id: CASE_ID, slot_id: "slot-1", held_since: heldSince, paid_at: ct("2026-10-21", "16:00") };
+    db.payments = [{ id: "p1", amount_cents: 85_000, status: "succeeded", payment_type: "full", livemode: false }];
+    const result = await sync({ allowReopen: true });
+    expect(result?.reopened).toBe(true);
+    expect(result?.invoice).toMatchObject({ status: "unpaid", totalCents: 127_500, paidCents: 85_000, remainingCents: 42_500 });
+    expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+    expect(mail.sendEmail.mock.calls[0][0].subject).toContain("Paid case reopened");
+  });
+
+  it("restates a paid case whose focus group ran short, keeps it paid, and emails staff the refund", async () => {
+    const paidAt = ct("2026-10-21", "16:00");
+    db.caseRow = row({ hours_requested: 2, billed_minutes: 75 });
+    db.invoice = aRecord();
+    db.booking = { case_id: CASE_ID, slot_id: "slot-1", held_since: heldSince, paid_at: paidAt };
+    db.payments = [{ id: "p1", amount_cents: 170_000, status: "succeeded", payment_type: "full", livemode: false }];
+
+    // A page view leaves it as paid.
+    await sync();
+    expect(db.updates).toEqual([]);
+    expect(mail.sendEmail).not.toHaveBeenCalled();
+
+    const result = await sync({ allowReopen: true });
+    expect(result?.refundDueCents).toBe(63_750);
+    expect(result?.invoice).toMatchObject({ status: "paid", totalCents: 106_250, paidCents: 170_000, overpaidCents: 63_750 });
+    // The paid mark stays; nothing offline to keep, as a card paid it.
+    expect(db.updates[0]).not.toHaveProperty("paid_at");
+    expect(db.updates[0]).not.toHaveProperty("offline_paid_cents");
+    expect(mail.sendEmail).toHaveBeenCalledTimes(1);
+    const sent = mail.sendEmail.mock.calls[0][0];
+    expect(sent.to).toBe("info@texasjurystudy.com");
+    expect(sent.subject).toBe("Refund due: $637.50 for Smith v. Jones");
+    expect(invoiceFooterNote(result!.invoice!)).toContain("$637.50 more than its final total");
+  });
+
+  it("keeps a check that paid a case in full when its price falls, with when it was marked paid", async () => {
+    const paidAt = ct("2026-10-21", "16:00");
+    db.caseRow = row({ hours_requested: 2, billed_minutes: 60 });
+    db.invoice = aRecord();
+    db.booking = { case_id: CASE_ID, slot_id: "slot-1", held_since: heldSince, paid_at: paidAt };
+    const result = await sync({ allowReopen: true });
+    expect(db.updates[0]).toMatchObject({ offline_paid_cents: 170_000, offline_paid_at: paidAt });
+    expect(db.updates[0]).not.toHaveProperty("paid_at");
+    expect(result?.refundDueCents).toBe(85_000);
+    expect(result?.invoice?.receipts).toHaveLength(1);
+    expect(result?.invoice?.receipts[0]).toMatchObject({ amountCents: 170_000, paidAt });
+  });
+
+  it("marks a case paid when its price falls to what a deposit already covered", async () => {
+    db.caseRow = row({ hours_requested: 1 });
+    db.invoice = aRecord(contentFor(aCase({ hours_requested: 4 })), { total_cents: 340_000 });
+    db.booking = {
+      case_id: CASE_ID,
+      slot_id: "slot-1",
+      held_since: heldSince,
+      paid_at: null,
+      deposit_paid_at: ct("2026-10-21", "16:00"),
+      deposit_livemode: false,
+      deposit_cents: 102_000,
+    };
+    db.payments = [{ id: "p1", amount_cents: 102_000, status: "succeeded", payment_type: "deposit", livemode: false }];
+    const result = await sync();
+    expect(db.updates[0]).toMatchObject({ paid_at: new Date(NOW).toISOString(), paid_by: null });
+    expect(db.updates[1]).toMatchObject({ total_cents: 85_000 });
+    expect(result?.refundDueCents).toBe(17_000);
+    expect(result?.invoice).toMatchObject({ status: "paid", totalCents: 85_000, overpaidCents: 17_000 });
+    expect(mail.sendEmail.mock.calls[0][0].subject).toContain("Refund due: $170.00");
+  });
+
   it("voids an unpaid invoice when its case is rejected", async () => {
     db.invoice = aRecord();
     db.caseRow = row({ admin_status: "rejected" });
@@ -548,6 +779,35 @@ describe("syncInvoice", () => {
   it("returns null for no such case", async () => {
     db.caseRow = null;
     expect(await sync()).toBeNull();
+  });
+
+  it("reads the total a would-be discount would leave, and what's paid, without writing", async () => {
+    const { invoiceTotalWithDiscount } = await import("@/lib/invoiceData");
+    expect(await invoiceTotalWithDiscount(CASE_ID, 10)).toEqual({ totalCents: 153_000, paidCents: 0 });
+    expect(await invoiceTotalWithDiscount(CASE_ID, null)).toEqual({ totalCents: 170_000, paidCents: 0 });
+    expect(db.updates).toEqual([]);
+    expect(db.rpc).not.toHaveBeenCalled();
+  });
+
+  it("has no total to check for a case that doesn't exist", async () => {
+    db.caseRow = null;
+    const { invoiceTotalWithDiscount } = await import("@/lib/invoiceData");
+    expect(await invoiceTotalWithDiscount(CASE_ID, 10)).toBeNull();
+  });
+
+  it("credits a deposit exactly as syncInvoice does", async () => {
+    db.invoice = aRecord();
+    db.payments = [{ amount_cents: 51_000, status: "succeeded", payment_type: "deposit", livemode: false }];
+    const { invoiceTotalWithDiscount } = await import("@/lib/invoiceData");
+
+    const synced = await sync();
+    const checked = await invoiceTotalWithDiscount(CASE_ID, 10);
+
+    // syncInvoice reads the case's own discount (none here): 170_000, credited
+    // with the 51_000 deposit. The helper reads what a 10% code would do.
+    expect(checked).toEqual({ totalCents: 153_000, paidCents: 51_000 });
+    expect(synced?.invoice?.paidCents).toBe(51_000);
+    expect(synced?.invoice?.totalCents).toBe(170_000);
   });
 });
 

@@ -101,10 +101,7 @@ export function onlinePaymentBlock(
 ): "paid" | "void" | "review" | "processing" | "not_scheduled" | "too_small" | "not_due" | null {
   // A sandbox payment says nothing about a live invoice, nor the reverse.
   const rows = sameModeRows(payments);
-  if (
-    invoice.status === "paid" ||
-    rows.some((p) => p.status === "succeeded" && (p.payment_type ?? "full") === "full")
-  ) {
+  if (invoice.status === "paid") {
     return "paid";
   }
   if (invoice.status === "void") return "void";
@@ -127,6 +124,10 @@ export function onlinePaymentBlock(
   // payment row; never double-count the online rows in it.
   const paidCents = Math.max(summary.paidCents, invoice.paidCents ?? 0);
   const depositPaid = !!invoice.depositPaid || summary.depositPaid || paidCents >= summary.depositCents;
+
+  // A reopened paid invoice has a succeeded full row but still owes the
+  // difference, so only the money actually received makes it paid.
+  if (paidCents >= invoice.totalCents) return "paid";
 
   // The deposit is a 30/70-plan installment. The balance only exists once the
   // deposit has been received; legacy one-payment invoices never have one.

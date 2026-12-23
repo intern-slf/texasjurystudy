@@ -26,4 +26,16 @@ describe("PayInvoiceButton", () => {
   it("names the balance after a deposit", () => {
     expect(render("balance", "$595.00")).toContain("Pay balance — $595.00");
   });
+
+  it("uses a custom label for a reopened paid invoice", () => {
+    const html = renderToStaticMarkup(
+      createElement(PayInvoiceButton, {
+        caseId: "c1",
+        amountLabel: "$300.00",
+        kind: "full",
+        label: "Pay remaining balance",
+      })
+    );
+    expect(html).toContain("Pay remaining balance — $300.00");
+  });
 });

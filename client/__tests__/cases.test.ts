@@ -162,7 +162,11 @@ vi.mock("@/lib/mail", () => ({
 
 // What issues or updates the case's invoice; tested in invoice.test.ts.
 const syncInvoiceQuietly = vi.hoisted(() => vi.fn<(caseId: string) => Promise<void>>(async () => {}));
-vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly }));
+const syncInvoice = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("@/lib/invoiceData", () => ({ syncInvoiceQuietly, syncInvoice }));
+// Nothing is on its way unless a test says so; tested in invoice-payment.test.ts.
+const closeOpenPayments = vi.hoisted(() => vi.fn(async (): Promise<"clear" | "in_flight"> => "clear"));
+vi.mock("@/lib/invoicePaymentData", () => ({ closeOpenPayments }));
 vi.mock("next/cache", () => ({
   revalidatePath: vi.fn(),
 }));
@@ -591,6 +595,14 @@ describe("Cases", () => {
       ({ updateCaseFilters } = await import(
         "@/app/dashboard/requestee/actions/updateCaseFilters"
       ));
+    });
+
+    it("refuses a filter change while a payment is on its way, before writing anything", async () => {
+      serverState.user = { id: "req-1", user_metadata: { role: "requestee" } };
+      serverState.responses = [{ data: { admin_scheduled_at: null }, error: null }];
+      closeOpenPayments.mockResolvedValueOnce("in_flight");
+      await expect(updateCaseFilters("case-1", { gender: ["female"] })).rejects.toThrow(/still on its way/);
+      expect(serverState.captured.some((c) => c.ops.some((o) => o.op === "update"))).toBe(false);
     });
 
     it("Filter JSON persisted", async () => {

@@ -10,6 +10,7 @@ import {
   formatCents,
 } from "@/lib/receipt-pricing";
 import { deliveryModeLabel, isOffline } from "@/lib/case/deliveryMode";
+import { formatMinutes } from "@/lib/case/paidTime";
 import { discountLabel } from "@/lib/promoCode";
 import { presenterDiscountLabel } from "@/lib/presenterDiscount";
 
@@ -20,6 +21,7 @@ export default function ReceiptPricingPreview({
   deliveryMode,
   discountPercent,
   presenterDiscountPercent,
+  billedMinutes,
   invoiceHref,
   children,
 }: {
@@ -30,6 +32,8 @@ export default function ReceiptPricingPreview({
   discountPercent?: number | null;
   /** The presenter discount, a whole percentage off the subtotal first. Omitted, none. */
   presenterDiscountPercent?: number | null;
+  /** How long the focus group ran, once staff record it: billed to the minute, never under an hour. Omitted, the hours requested. */
+  billedMinutes?: number | null;
   /** Where this receipt's invoice is, once the case has one. Omitted, no link. */
   invoiceHref?: string;
   /** Shown under the receipt, inside its box: the promo code controls. */
@@ -41,7 +45,8 @@ export default function ReceiptPricingPreview({
     hoursRequested,
     deliveryMode,
     discountPercent,
-    presenterDiscountPercent
+    presenterDiscountPercent,
+    billedMinutes
   );
   const offline = isOffline(breakdown.deliveryMode);
 
@@ -109,7 +114,10 @@ export default function ReceiptPricingPreview({
             <tbody>
               <tr className={`border-b ${offline ? "border-green-100" : "border-blue-100"}`}>
                 <td className="py-1.5 text-slate-600">
-                  Base ({breakdown.hours} {breakdown.hours === 1 ? "hour" : "hours"}
+                  Base (
+                  {breakdown.minutes % 60 === 0
+                    ? `${breakdown.hours} ${breakdown.hours === 1 ? "hour" : "hours"}`
+                    : formatMinutes(breakdown.minutes)}
                   {" × "}
                   {formatCents(breakdown.baseRatePerHourCents)}/hr)
                 </td>

@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/supabase/admin";
 import { requireAdmin } from "@/lib/requireAdmin";
 import { syncInvoiceQuietly } from "@/lib/invoiceData";
+import { belowPaidFloor, checkPromoForFirm } from "@/lib/promoCodeData";
 import {
   PAID_MESSAGE,
   PROMO_CODES_PATH,
@@ -186,6 +187,14 @@ export async function adminApplyPromoCode(caseId: string, code: string): Promise
   const normalized = normalizePromoCode(code);
   if (!isValidPromoCode(normalized)) return fail(adminPromoMessage("not_found"));
 
+  // A deposit doesn't lock the discount any more, but the code may not take
+  // the invoice below what has already been paid.
+  const checked = await checkPromoForFirm(normalized, firmId, caseId);
+  if (!checked) return fail("Couldn't apply that code. Try again.");
+
+  const floor = await belowPaidFloor(caseId, checked.outcome === "ok" ? checked.percentOff : null);
+  if (floor) return fail(floor);
+
   const { data, error } = await supabaseAdmin
     .rpc("apply_promo_code", {
       p_case_id: caseId,
@@ -213,6 +222,10 @@ export async function adminSetCaseDiscount(caseId: string, percentOff: number): 
   if (!isUuid(caseId)) return fail(NO_CASE);
   if (!isValidPercentOff(percentOff)) return fail("The discount is a whole number from 1 to 99 percent.");
   if (!(await caseFirm(caseId))) return fail(NO_CASE);
+
+  // Same floor as a code: never below the money already received.
+  const floor = await belowPaidFloor(caseId, percentOff);
+  if (floor) return fail(floor);
 
   const { data, error } = await supabaseAdmin.rpc("set_case_discount", {
     p_case_id: caseId,
